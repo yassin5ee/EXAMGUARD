@@ -1,0 +1,67 @@
+# Contexte TLS du serveur : TLS 1.3 seul, certificat du projet.
+# Joue avec tls-dev.properties ou tls-prod.properties.
+#
+# Independant des trois scripts precedents : il ne touche ni aux hotes virtuels ni
+# aux filtres. Joue en dernier parce que le repointage du listener est la seule
+# operation qui change le comportement reseau du serveur.
+#
+# Choix de configuration, verifies par execution contre un WildFly 42.0.0.Final ;
+# voir deploy/README.md.
+#
+#   1. Ressources distinctes (examguardKS / KM / SSC) plutot que modification des
+#      applicationKS / KM / SSC livres par defaut. La configuration d'origine reste
+#      intacte : le retour arriere est un seul write-attribute remettant
+#      applicationSSC sur le listener.
+#   2. Pas de generate-self-signed-certificate-host sur examguardKM. Cet attribut,
+#      porte par applicationKM, fabrique un certificat autosigne quand le magasin
+#      est absent. Un repli silencieux vers un certificat non fiable est pire
+#      qu'un echec visible : required=true impose l'inverse.
+#   3. protocols=["TLSv1.3"] et non TLSv1.2 + TLSv1.3. TLS 1.3 a retire les suites
+#      faibles (RC4, CBC, renegociation, compression) : restreindre la version
+#      suffit, il n'y a pas de liste de suites a curer. L'exigence se verifie par
+#      la negative -- une poignee de main en TLS 1.2 doit echouer.
+#   4. cipher-suite-names est OBLIGATOIRE pour que TLS 1.3 fonctionne. Elytron
+#      porte deux listes distinctes : cipher-suite-filter ne vaut que pour
+#      TLS 1.2 et anterieurs, cipher-suite-names pour TLS 1.3. Cette seconde
+#      liste est vide par defaut : avec protocols=["TLSv1.3"] seul et
+#      cipher-suite-names non defini, aucune suite n'est negociable et le serveur
+#      ferme la connexion sans ecrire un octet ni journaliser quoi que ce soit.
+#      Constate ici : openssl annonce "read 0 bytes and written 1568 bytes".
+#      Deux suites sur les trois que definit TLS 1.3 : TLS_AES_128_GCM_SHA256 est
+#      ecartee au profit des seules suites a 256 bits. Aucun client TLS 1.3 n'en
+#      depend -- AES_256_GCM est obligatoire dans la specification -- et le score
+#      « Cipher Strength » du guide SSL Labs passe de 90 a 100.
+#   5. Le repointage du listener est un write-attribute, naturellement idempotent :
+#      il reste hors de la garde d'existence, afin qu'un second passage repare un
+#      listener remis a applicationSSC a la main.
+#   6. Pas de commande "echo" : le CLI n'y developpe pas les variables.
+
+set storePath=`:resolve-expression(expression=${tls.keystore.path})`
+set storeRelative=`:resolve-expression(expression=${tls.keystore.relative-to})`
+set storeType=`:resolve-expression(expression=${tls.keystore.type})`
+set storePass=`:resolve-expression(expression=${tls.keystore.password})`
+
+if (outcome != success) of /subsystem=elytron/key-store=examguardKS:read-resource
+
+    batch
+    /subsystem=elytron/key-store=examguardKS:add(path=$storePath, relative-to=$storeRelative, type=$storeType, required=true, credential-reference={clear-text=$storePass})
+    /subsystem=elytron/key-manager=examguardKM:add(key-store=examguardKS, credential-reference={clear-text=$storePass})
+    /subsystem=elytron/server-ssl-context=examguardSSC:add(key-manager=examguardKM, protocols=["TLSv1.3"], cipher-suite-names="TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256")
+    run-batch
+
+else
+
+    # Deja cree : mise a jour de ce qui depend de l'environnement.
+    batch
+    /subsystem=elytron/key-store=examguardKS:write-attribute(name=path,value=$storePath)
+    /subsystem=elytron/key-store=examguardKS:write-attribute(name=relative-to,value=$storeRelative)
+    /subsystem=elytron/key-store=examguardKS:write-attribute(name=type,value=$storeType)
+    /subsystem=elytron/key-store=examguardKS:write-attribute(name=credential-reference,value={clear-text=$storePass})
+    /subsystem=elytron/key-manager=examguardKM:write-attribute(name=credential-reference,value={clear-text=$storePass})
+    /subsystem=elytron/server-ssl-context=examguardSSC:write-attribute(name=protocols,value=["TLSv1.3"])
+    /subsystem=elytron/server-ssl-context=examguardSSC:write-attribute(name=cipher-suite-names,value="TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256")
+    run-batch
+
+end-if
+
+/subsystem=undertow/server=default-server/https-listener=https:write-attribute(name=ssl-context,value=examguardSSC)
