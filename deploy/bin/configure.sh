@@ -14,7 +14,7 @@
 #   iam.examguard.<domaine>    iam-host       iam-1.0.war
 #
 # L'ordre d'application n'est pas negociable : 10-default-host.cli definit les
-# filtres partages dont les deux autres scripts dependent.
+# filtres partages dont 20-add-host.cli et 30-add-api.cli dependent.
 #
 # Idempotent : relancable sans effet de bord.
 
@@ -59,10 +59,31 @@ render() {
   if command -v envsubst >/dev/null 2>&1; then
     envsubst < "$src" > "$dst"
   else
-    # Repli sans gettext : ne substitue que ${EXAMGUARD_HOME}.
-    sed "s|\${EXAMGUARD_HOME}|${EXAMGUARD_HOME}|g" "$src" > "$dst"
+    # Repli sans gettext : ne substitue que les deux variables effectivement
+    # utilisees par les .properties.
+    sed -e "s|\${EXAMGUARD_HOME}|${EXAMGUARD_HOME}|g" \
+        -e "s|\${EXAMGUARD_TLS_PASSWORD}|${EXAMGUARD_TLS_PASSWORD:-}|g" "$src" > "$dst"
   fi
   printf '%s' "$dst"
+}
+
+# Le magasin de cles est lu par le serveur, pas par ce script : on verifie sa
+# presence avant de jouer 40-tls.cli, pour echouer avec un message utile plutot
+# qu'avec une trace Elytron. examguardKS est declare required=true : un magasin
+# absent empeche le listener de demarrer.
+require_keystore() {
+  local props="$1" name store
+  name="$(sed -n 's/^tls[.]keystore[.]path=//p' "$props" | tail -n 1)"
+  store="$JBOSS_HOME/standalone/configuration/$name"
+  if [[ ! -f "$store" ]]; then
+    echo "magasin de cles introuvable : $store" >&2
+    if [[ "$ENV" == "dev" ]]; then
+      echo "le generer d'abord : ./deploy/bin/make-dev-cert.sh" >&2
+    else
+      echo "deposer le certificat de production converti en PKCS12 a cet emplacement" >&2
+    fi
+    exit 1
+  fi
 }
 
 run_cli() {
@@ -86,6 +107,11 @@ run_cli "$CLI_DIR/20-add-host.cli"     "$PROP_DIR/admin-host-$ENV.properties"
 # 3. Hotes applicatifs : un seul script, joue une fois par deployable.
 run_cli "$CLI_DIR/30-add-api.cli"      "$PROP_DIR/api-$ENV.properties"
 run_cli "$CLI_DIR/30-add-api.cli"      "$PROP_DIR/iam-$ENV.properties"
+
+# 4. Contexte TLS. En dernier : c'est la seule etape qui change le comportement
+# reseau du serveur.
+require_keystore "$PROP_DIR/tls-$ENV.properties"
+run_cli "$CLI_DIR/40-tls.cli"          "$PROP_DIR/tls-$ENV.properties"
 
 # Un seul reload, a la fin, plutot qu'un par script.
 echo "==> reload"

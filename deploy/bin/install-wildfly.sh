@@ -6,6 +6,7 @@
 #   ./deploy/bin/install-wildfly.sh --version 42.0.0.Final
 #   PREFIX=$HOME/opt ./deploy/bin/install-wildfly.sh --no-service   # poste de dev
 #   ./deploy/bin/install-wildfly.sh --archive /chemin/wildfly-42.0.0.Final.tar.gz
+#   HTTP_PORT=8080 HTTPS_PORT=8443 ./deploy/bin/install-wildfly.sh  # ports non privilegies
 #
 # Strategie de mise a jour : chaque version est installee dans son propre
 # repertoire, et PREFIX/wildfly est un lien symbolique vers la version active.
@@ -26,13 +27,19 @@ PREFIX="${PREFIX:-/opt}"
 SERVICE=1
 WILDFLY_USER="${WILDFLY_USER:-wildfly}"
 ARCHIVE_PATH=""
+# Ports du mode service. 80 et 443 par defaut : la topologie du projet tient
+# derriere un seul port 443, et les predicats des filtres hsts-header et
+# http-to-https sont litteraux -- equals(%p,443) et equals(%p,80). Surchargeables
+# pour une recette sur ports non privilegies. Voir deploy/PROD.md, etape 3.
+HTTP_PORT="${HTTP_PORT:-80}"
+HTTPS_PORT="${HTTPS_PORT:-443}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --version) WILDFLY_VERSION="$2"; WILDFLY_SHA256=""; shift 2 ;;
     --archive) ARCHIVE_PATH="$2"; shift 2 ;;
     --no-service) SERVICE=0; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "option inconnue : $1" >&2; exit 2 ;;
   esac
 done
@@ -135,11 +142,26 @@ Group=${WILDFLY_USER}
 Environment=JBOSS_HOME=${LINK}
 # L'interface de gestion n'ecoute que sur la boucle locale : le pipeline atteint
 # jboss-cli depuis l'hote ou par tunnel SSH, jamais par un port 9993 expose.
-ExecStart=${LINK}/bin/standalone.sh -c standalone.xml -b 0.0.0.0 -bmanagement 127.0.0.1
+#
+# jboss.http.port et jboss.https.port sont des expressions dans standalone.xml
+# (defauts 8080 et 8443) : les surcharger par -D suffit, aucun write-attribute
+# n'est necessaire.
+ExecStart=${LINK}/bin/standalone.sh -c standalone.xml -b 0.0.0.0 -bmanagement 127.0.0.1 -Djboss.http.port=${HTTP_PORT} -Djboss.https.port=${HTTPS_PORT}
 Restart=on-failure
 RestartSec=10
 # Durcissement systemd
 NoNewPrivileges=yes
+# Un processus non privilegie ne peut pas se lier a un port inferieur a 1024.
+# AmbientCapabilities accorde la seule capacite qui le permet, sans donner root ;
+# CapabilityBoundingSet retire toutes les autres. Le mecanisme reste compatible
+# avec NoNewPrivileges=yes, les capacites ambiantes etant posees avant l'exec.
+#
+# Surtout, ne PAS laisser le serveur sur 8080/8443 derriere une redirection DNAT :
+# %p est le port local du socket accepte, que le DNAT a deja reecrit. Undertow
+# verrait 8443, les deux predicats ne se declencheraient jamais, et le serveur
+# ne renverrait ni HSTS ni redirection -- sans qu'aucun journal ne le signale.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 PrivateTmp=yes
 ProtectSystem=full
 ProtectHome=yes
