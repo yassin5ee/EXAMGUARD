@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import tn.supcom.examguard.crypto.PasetoV4Public;
 import tn.supcom.examguard.crypto.Pkce;
 import tn.supcom.examguard.domain.Roles;
+import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.domain.TokenClaims;
 import tn.supcom.examguard.domain.TokenPurpose;
 import tn.supcom.examguard.iam.auth.TokenIssuer;
@@ -32,6 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AuthorizationCodeGrantTest {
 
     private static final String VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    private static final TenantId SUPCOM = TenantId.of("supcom");
+    private static final TenantId ENIT = TenantId.of("enit");
     private static final String CLIENT = "frontoffice";
     private static final String REDIRECT = "https://examguard.tr3m0x.me/callback";
 
@@ -45,8 +48,8 @@ class AuthorizationCodeGrantTest {
     }
 
     private AuthorizationCode freshCode() {
-        return AuthorizationCode.issue("mohamed.salah", Roles.ENSEIGNANT, CLIENT, REDIRECT,
-                Pkce.challengeFor(VERIFIER), Instant.now());
+        return AuthorizationCode.issue(SUPCOM, "mohamed.salah", Roles.ENSEIGNANT, CLIENT,
+                REDIRECT, Pkce.challengeFor(VERIFIER), Instant.now());
     }
 
     // ------------------------------------------------------- le parcours nominal
@@ -60,7 +63,7 @@ class AuthorizationCodeGrantTest {
         // Le code est un PASETO, pas un identifiant opaque pointant une ligne de table.
         assertTrue(signed.startsWith("v4.public."));
 
-        AuthorizationCode redeemed = issuer.verifyAuthorizationCode(signed).orElseThrow();
+        AuthorizationCode redeemed = issuer.verifyAuthorizationCode(SUPCOM, signed).orElseThrow();
 
         // Tout ce dont l'echange a besoin voyage dans le code lui-meme.
         assertEquals("mohamed.salah", redeemed.subject());
@@ -73,9 +76,9 @@ class AuthorizationCodeGrantTest {
 
         // Et le jeton d'acces delivre est bien un jeton d'acces.
         TokenIssuer.IssuedToken access =
-                issuer.signAccessToken(redeemed.subject(), redeemed.role());
+                issuer.signAccessToken(SUPCOM, redeemed.subject(), redeemed.role());
         TokenClaims claims = PasetoV4Public
-                .verify(issuer.verificationKey(), access.token(), TokenPurpose.ACCESS.footer())
+                .verify(issuer.verificationKey(), access.token(), TokenPurpose.ACCESS.footer(SUPCOM))
                 .flatMap(TokenClaims::fromJson)
                 .orElseThrow();
         assertEquals("mohamed.salah", claims.subject());
@@ -94,7 +97,7 @@ class AuthorizationCodeGrantTest {
         // Seule la cle est commune. Aucune table, aucun cache, aucune session.
         TokenIssuer elsewhere = new TokenIssuer(keyPair, Duration.ofMinutes(15));
 
-        assertTrue(elsewhere.verifyAuthorizationCode(signed).isPresent(),
+        assertTrue(elsewhere.verifyAuthorizationCode(SUPCOM, signed).isPresent(),
                 "le code doit rester valide sans aucun etat partage");
     }
 
@@ -103,9 +106,9 @@ class AuthorizationCodeGrantTest {
     @Test
     @DisplayName("controle 1 : un jeton d'acces presente comme code est refuse")
     void refusesAnAccessTokenAsACode() throws Exception {
-        String access = issuer.signAccessToken("mohamed.salah", Roles.ENSEIGNANT).token();
+        String access = issuer.signAccessToken(SUPCOM, "mohamed.salah", Roles.ENSEIGNANT).token();
 
-        assertTrue(issuer.verifyAuthorizationCode(access).isEmpty(),
+        assertTrue(issuer.verifyAuthorizationCode(SUPCOM, access).isEmpty(),
                 "le pied eg.access.v1 ne doit pas passer pour un code");
     }
 
@@ -114,9 +117,9 @@ class AuthorizationCodeGrantTest {
     void refusesAForeignSignature() throws Exception {
         KeyPair impostor = PasetoV4Public.generateKeyPair();
         String forged = PasetoV4Public.sign(impostor.getPrivate(), freshCode().toJson(),
-                TokenPurpose.AUTHORIZATION_CODE.footer());
+                TokenPurpose.AUTHORIZATION_CODE.footer(SUPCOM));
 
-        assertTrue(issuer.verifyAuthorizationCode(forged).isEmpty());
+        assertTrue(issuer.verifyAuthorizationCode(SUPCOM, forged).isEmpty());
     }
 
     @Test
@@ -135,7 +138,7 @@ class AuthorizationCodeGrantTest {
             String forged = PasetoV4Public.HEADER
                     + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(altered)
                     + footer;
-            assertTrue(issuer.verifyAuthorizationCode(forged).isEmpty(),
+            assertTrue(issuer.verifyAuthorizationCode(SUPCOM, forged).isEmpty(),
                     "octet altere accepte : " + i);
         }
     }
@@ -144,7 +147,7 @@ class AuthorizationCodeGrantTest {
     @DisplayName("controle 3 : un code expire est refuse")
     void refusesAnExpiredCode() {
         Instant past = Instant.now().minus(Duration.ofMinutes(5));
-        AuthorizationCode stale = AuthorizationCode.issue("mohamed.salah", Roles.ENSEIGNANT,
+        AuthorizationCode stale = AuthorizationCode.issue(SUPCOM, "mohamed.salah", Roles.ENSEIGNANT,
                 CLIENT, REDIRECT, Pkce.challengeFor(VERIFIER), past);
 
         assertFalse(stale.isLiveAt(Instant.now()));
@@ -156,7 +159,7 @@ class AuthorizationCodeGrantTest {
     @DisplayName("controle 4 : un code delivre a un autre client n'est pas echangeable")
     void codeIsBoundToItsClient() throws Exception {
         String signed = issuer.signAuthorizationCode(freshCode());
-        AuthorizationCode redeemed = issuer.verifyAuthorizationCode(signed).orElseThrow();
+        AuthorizationCode redeemed = issuer.verifyAuthorizationCode(SUPCOM, signed).orElseThrow();
 
         // Ce que l'endpoint compare : le client_id presente contre celui du code.
         assertNotEquals("admin", redeemed.clientId());
@@ -167,7 +170,7 @@ class AuthorizationCodeGrantTest {
     @DisplayName("controle 5 : la redirect_uri de l'echange doit etre celle de l'autorisation")
     void codeIsBoundToItsRedirectUri() throws Exception {
         String signed = issuer.signAuthorizationCode(freshCode());
-        AuthorizationCode redeemed = issuer.verifyAuthorizationCode(signed).orElseThrow();
+        AuthorizationCode redeemed = issuer.verifyAuthorizationCode(SUPCOM, signed).orElseThrow();
 
         assertNotEquals("https://attaquant.test/callback", redeemed.redirectUri());
         assertEquals(REDIRECT, redeemed.redirectUri());
@@ -180,7 +183,7 @@ class AuthorizationCodeGrantTest {
         // dans un journal, dans l'historique, ou dans un en-tete Referer -- mais le
         // verifieur n'a jamais quitte le client.
         String signed = issuer.signAuthorizationCode(freshCode());
-        AuthorizationCode stolen = issuer.verifyAuthorizationCode(signed).orElseThrow();
+        AuthorizationCode stolen = issuer.verifyAuthorizationCode(SUPCOM, signed).orElseThrow();
 
         assertFalse(Pkce.verify("un-verifieur-invente-de-quarante-trois-caracteres",
                 stolen.codeChallenge()));
@@ -207,7 +210,7 @@ class AuthorizationCodeGrantTest {
     @DisplayName("la charge utile du code fait un aller-retour fidele")
     void payloadRoundTrips() {
         AuthorizationCode code = freshCode();
-        AuthorizationCode read = AuthorizationCode.fromJson(code.toJson()).orElseThrow();
+        AuthorizationCode read = AuthorizationCode.fromJson(SUPCOM, code.toJson()).orElseThrow();
 
         assertEquals(code, read, "le record doit se relire a l'identique");
     }
@@ -215,10 +218,10 @@ class AuthorizationCodeGrantTest {
     @Test
     @DisplayName("une charge utile illisible ou incoherente est refusee sans exception")
     void refusesMalformedPayload() {
-        assertTrue(AuthorizationCode.fromJson(null).isEmpty(), "null");
-        assertTrue(AuthorizationCode.fromJson(new byte[0]).isEmpty(), "vide");
-        assertTrue(AuthorizationCode.fromJson("pas du json".getBytes(UTF_8)).isEmpty());
-        assertTrue(AuthorizationCode.fromJson("{}".getBytes(UTF_8)).isEmpty(),
+        assertTrue(AuthorizationCode.fromJson(SUPCOM, null).isEmpty(), "null");
+        assertTrue(AuthorizationCode.fromJson(SUPCOM, new byte[0]).isEmpty(), "vide");
+        assertTrue(AuthorizationCode.fromJson(SUPCOM, "pas du json".getBytes(UTF_8)).isEmpty());
+        assertTrue(AuthorizationCode.fromJson(SUPCOM, "{}".getBytes(UTF_8)).isEmpty(),
                 "objet sans aucune revendication");
 
         // Un role inconnu doit faire echouer la relecture : c'est la seule chose qui
@@ -226,14 +229,14 @@ class AuthorizationCodeGrantTest {
         String unknownRole = """
                 {"sub":"a","role":"ROLE_FANTOME","cid":"c","uri":"u","cha":"x","jti":"j",
                  "iat":"2026-01-01T00:00:00Z","exp":"2026-01-01T00:01:00Z"}""";
-        assertTrue(AuthorizationCode.fromJson(unknownRole.getBytes(UTF_8)).isEmpty(),
+        assertTrue(AuthorizationCode.fromJson(SUPCOM, unknownRole.getBytes(UTF_8)).isEmpty(),
                 "role inconnu accepte");
 
         // Expiration anterieure a l'emission : incoherent, donc refuse.
         String backwards = """
                 {"sub":"a","role":"ENSEIGNANT","cid":"c","uri":"u","cha":"x","jti":"j",
                  "iat":"2026-01-01T00:01:00Z","exp":"2026-01-01T00:00:00Z"}""";
-        assertTrue(AuthorizationCode.fromJson(backwards.getBytes(UTF_8)).isEmpty(),
+        assertTrue(AuthorizationCode.fromJson(SUPCOM, backwards.getBytes(UTF_8)).isEmpty(),
                 "expiration anterieure a l'emission acceptee");
     }
 
@@ -243,14 +246,10 @@ class AuthorizationCodeGrantTest {
         Instant now = Instant.now();
         String challenge = Pkce.challengeFor(VERIFIER);
 
-        assertThrows(IllegalArgumentException.class, () -> AuthorizationCode.issue(
-                "", Roles.ENSEIGNANT, CLIENT, REDIRECT, challenge, now), "sujet vide");
-        assertThrows(IllegalArgumentException.class, () -> AuthorizationCode.issue(
-                "a", "ROLE_FANTOME", CLIENT, REDIRECT, challenge, now), "role inconnu");
-        assertThrows(IllegalArgumentException.class, () -> AuthorizationCode.issue(
-                "a", Roles.ENSEIGNANT, "", REDIRECT, challenge, now), "client vide");
-        assertThrows(IllegalArgumentException.class, () -> AuthorizationCode.issue(
-                "a", Roles.ENSEIGNANT, CLIENT, REDIRECT, "", now), "defi vide");
+        assertThrows(IllegalArgumentException.class, () -> AuthorizationCode.issue(SUPCOM, "", Roles.ENSEIGNANT, CLIENT, REDIRECT, challenge, now), "sujet vide");
+        assertThrows(IllegalArgumentException.class, () -> AuthorizationCode.issue(SUPCOM, "a", "ROLE_FANTOME", CLIENT, REDIRECT, challenge, now), "role inconnu");
+        assertThrows(IllegalArgumentException.class, () -> AuthorizationCode.issue(SUPCOM, "a", Roles.ENSEIGNANT, "", REDIRECT, challenge, now), "client vide");
+        assertThrows(IllegalArgumentException.class, () -> AuthorizationCode.issue(SUPCOM, "a", Roles.ENSEIGNANT, CLIENT, REDIRECT, "", now), "defi vide");
     }
 
     @Test
@@ -263,5 +262,64 @@ class AuthorizationCodeGrantTest {
         AuthorizationCode second = freshCode();
 
         assertNotEquals(first.codeId(), second.codeId());
+    }
+
+    // ------------------------------------------- cloisonnement entre etablissements
+
+    @Test
+    @DisplayName("un code d'un etablissement n'est pas echangeable par un autre")
+    void codeIsBoundToItsTenant() throws Exception {
+        // Le scenario : un client de enit presente un code delivre a supcom. Le
+        // locataire attendu vient de l'enregistrement du client, donc le pied attendu
+        // est eg.code.v1:enit -- et la verification echoue avant toute lecture.
+        String supcomCode = issuer.signAuthorizationCode(freshCode());
+
+        assertTrue(issuer.verifyAuthorizationCode(SUPCOM, supcomCode).isPresent(),
+                "le code doit etre valide chez lui");
+        assertTrue(issuer.verifyAuthorizationCode(ENIT, supcomCode).isEmpty(),
+                "FUITE ENTRE ETABLISSEMENTS : enit echange un code de supcom");
+    }
+
+    @Test
+    @DisplayName("un jeton de rafraichissement ne traverse pas la frontiere")
+    void refreshTokenIsBoundToItsTenant() throws Exception {
+        TokenIssuer.IssuedToken refresh =
+                issuer.signRefreshToken(SUPCOM, "mohamed.salah", Roles.ENSEIGNANT);
+
+        assertTrue(issuer.verifyRefreshToken(SUPCOM, refresh.token()).isPresent());
+        assertTrue(issuer.verifyRefreshToken(ENIT, refresh.token()).isEmpty(),
+                "FUITE : un rafraichissement de supcom vaut chez enit");
+    }
+
+    @Test
+    @DisplayName("un meme identifiant dans deux etablissements donne deux jetons sans rapport")
+    void sameUsernameInTwoTenantsIsTwoIdentities() throws Exception {
+        // alice@supcom et alice@enit sont deux personnes. Leurs jetons ne doivent pas
+        // etre interchangeables, meme a sujet et role identiques.
+        TokenIssuer.IssuedToken atSupcom =
+                issuer.signAccessToken(SUPCOM, "alice", Roles.RESPONSABLE_EXAMEN);
+        TokenIssuer.IssuedToken atEnit =
+                issuer.signAccessToken(ENIT, "alice", Roles.RESPONSABLE_EXAMEN);
+
+        assertNotEquals(atSupcom.token(), atEnit.token());
+
+        // Chacun ne verifie que sous son propre etablissement.
+        assertTrue(PasetoV4Public.verify(issuer.verificationKey(), atSupcom.token(),
+                TokenPurpose.ACCESS.footer(SUPCOM)).isPresent());
+        assertTrue(PasetoV4Public.verify(issuer.verificationKey(), atSupcom.token(),
+                TokenPurpose.ACCESS.footer(ENIT)).isEmpty(),
+                "FUITE : le jeton d'alice@supcom vaut pour alice@enit");
+    }
+
+    @Test
+    @DisplayName("sans locataire, aucune verification n'aboutit")
+    void verificationFailsClosedWithoutATenant() throws Exception {
+        String code = issuer.signAuthorizationCode(freshCode());
+        TokenIssuer.IssuedToken refresh =
+                issuer.signRefreshToken(SUPCOM, "mohamed.salah", Roles.ENSEIGNANT);
+
+        assertTrue(issuer.verifyAuthorizationCode(null, code).isEmpty());
+        assertTrue(issuer.verifyRefreshToken(null, refresh.token()).isEmpty());
+        assertTrue(AuthorizationCode.fromJson(null, freshCode().toJson()).isEmpty());
     }
 }

@@ -23,28 +23,73 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import javax.crypto.KDF;
+import javax.crypto.spec.HKDFParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import tn.supcom.examguard.domain.TenantId;
 
-/** Stockage de demonstration, borne et limite a la vie du deploiement. */
+/**
+ * Stockage de demonstration, borne et limite a la vie du deploiement.
+ *
+ * <p><b>Cloisonnement par etablissement.</b> Les exemplaires sont indexes par
+ * {@link CopyKey}, qui joint le locataire a l'identifiant. Toutes les operations
+ * prennent un {@link TenantId} en <b>premier parametre</b>, et il n'existe aucune
+ * variante sans lui -- c'est le compilateur, et non la discipline de relecture, qui
+ * garantit qu'aucune requete ne traverse la frontiere entre deux etablissements.
+ *
+ * <p>Ce point n'est pas cosmetique. Avant le cloisonnement, {@code verify} ne recevait
+ * aucune identite d'appelant, et {@code identify} parcourait <em>tout</em> le magasin :
+ * un auditeur d'un etablissement pouvait soumettre un document et apprendre qu'il
+ * s'agissait de l'exemplaire d'un autre etablissement. Pour une plateforme dont l'objet
+ * meme est de tracer les fuites de sujets, c'etait la fuite.
+ */
 @ApplicationScoped
 public class ExamCopyStore {
     private static final int MAX_COPIES = 4;
 
-    private final Map<UUID, StoredCopy> copies = new ConcurrentHashMap<>();
-    private final KeyPair signingKey = newSigningKey();
-    private final SecretKey markingKey = newMarkingKey();
+    /**
+     * Etiquette de derivation de la cle de marquage par etablissement.
+     *
+     * <p>Fixee et versionnee : elle entre dans la derivation, donc la changer change
+     * toutes les cles.
+     */
+    private static final byte[] MARKING_LABEL =
+            "ExamGuard/marking/tenant/v1".getBytes(StandardCharsets.UTF_8);
 
-    public synchronized Optional<UUID> issue(String recipientId, byte[] pdf)
+    private final Map<CopyKey, StoredCopy> copies = new ConcurrentHashMap<>();
+    private final KeyPair signingKey = newSigningKey();
+    private final SecretKey masterMarkingKey = newMarkingKey();
+    private final Map<TenantId, SecretKey> markingKeys = new ConcurrentHashMap<>();
+
+    /**
+     * Cle d'indexation : l'etablissement et l'identifiant de l'exemplaire.
+     *
+     * <p>Un {@code UUID} nu ne suffit pas comme cle. Non parce que deux etablissements
+     * risqueraient de tirer le meme UUID -- c'est negligeable -- mais parce qu'un
+     * {@code UUID} nu <em>se laisse chercher sans etablissement</em>. Avec cette cle, une
+     * recherche qui ne nomme pas son locataire ne compile pas.
+     */
+    private record CopyKey(TenantId tenant, UUID copyId) {
+    }
+
+    public synchronized Optional<UUID> issue(TenantId tenant, String recipientId, byte[] pdf)
             throws GeneralSecurityException, PdfFingerprint.PdfNotMarkableException {
         if (copies.size() >= MAX_COPIES) {
             return Optional.empty();
         }
 
         String originalHash = HexFormat.of().formatHex(sha256(pdf));
-        SourceExam exam = copies.values().stream().map(StoredCopy::exam)
+        // La recherche d'un sujet source deja connu reste dans l'etablissement : deux
+        // etablissements qui distribuent le meme PDF ne partagent pas pour autant leurs
+        // exemplaires, ni les preuves qui vont avec.
+        SourceExam exam = copies.entrySet().stream()
+                .filter(entry -> entry.getKey().tenant().equals(tenant))
+                .map(entry -> entry.getValue().exam())
                 .filter(source -> source.hash().equals(originalHash)).findFirst().orElse(null);
         UUID examId = exam == null ? UUID.randomUUID() : exam.id();
         UUID copyId = UUID.randomUUID();
-        long code = FingerprintCode.derive(markingKey, examId, copyId);
+        long code = FingerprintCode.derive(markingKey(tenant), examId, copyId);
         byte[] marked = PdfFingerprint.embed(pdf, code);
         byte[] hash = sha256(marked);
         if (exam == null) {
@@ -55,20 +100,23 @@ public class ExamCopyStore {
         signature.initSign(signingKey.getPrivate());
         signature.update(proof(copyId, exam, hash));
 
-        copies.put(copyId, new StoredCopy(recipientId, exam, encrypt(copyId, marked), hash, signature.sign()));
+        copies.put(new CopyKey(tenant, copyId),
+                new StoredCopy(recipientId, exam, encrypt(copyId, marked), hash, signature.sign()));
         return Optional.of(copyId);
     }
 
-    public Optional<byte[]> download(UUID copyId, String recipientId) throws GeneralSecurityException {
-        StoredCopy copy = copies.get(copyId);
+    public Optional<byte[]> download(TenantId tenant, UUID copyId, String recipientId)
+            throws GeneralSecurityException {
+        StoredCopy copy = copies.get(new CopyKey(tenant, copyId));
         if (copy == null || !copy.recipientId().equals(recipientId)) {
             return Optional.empty();
         }
         return Optional.of(decrypt(copyId, copy.document()));
     }
 
-    public Optional<Verdict> verify(UUID copyId, byte[] candidate) throws GeneralSecurityException {
-        StoredCopy copy = copies.get(copyId);
+    public Optional<Verdict> verify(TenantId tenant, UUID copyId, byte[] candidate)
+            throws GeneralSecurityException {
+        StoredCopy copy = copies.get(new CopyKey(tenant, copyId));
         if (copy == null) {
             return Optional.empty();
         }
@@ -80,8 +128,21 @@ public class ExamCopyStore {
         return Optional.of(matches ? Verdict.VALID : Verdict.HASH_MISMATCH);
     }
 
-    public Optional<Identification> identify(byte[] candidate) throws GeneralSecurityException {
-        Map<UUID, StoredCopy> registered = Map.copyOf(copies);
+    /**
+     * Identifie un document parmi les exemplaires <b>de cet etablissement seulement</b>.
+     *
+     * <p>Le filtrage par locataire est fait en premier, avant toute comparaison
+     * d'empreinte : rien de ce qui appartient a un autre etablissement n'est meme
+     * examine. Sans lui, soumettre un document revenait a interroger l'ensemble de la
+     * plateforme, et une reponse positive revelait a quel etablissement et a quel
+     * exemplaire il appartenait.
+     */
+    public Optional<Identification> identify(TenantId tenant, byte[] candidate)
+            throws GeneralSecurityException {
+        Map<UUID, StoredCopy> registered = copies.entrySet().stream()
+                .filter(entry -> entry.getKey().tenant().equals(tenant))
+                .collect(java.util.stream.Collectors.toUnmodifiableMap(
+                        entry -> entry.getKey().copyId(), Map.Entry::getValue));
         byte[] hash = sha256(candidate);
         List<UUID> exact = registered.entrySet().stream()
                 .filter(entry -> MessageDigest.isEqual(entry.getValue().hash(), hash))
@@ -104,7 +165,8 @@ public class ExamCopyStore {
                 continue;
             }
             for (UUID copyId : exam.getValue()) {
-                if (FingerprintCode.derive(markingKey, source.id(), copyId) == detection.get().code()) {
+                if (FingerprintCode.derive(markingKey(tenant), source.id(), copyId)
+                        == detection.get().code()) {
                     if (found != null || !verifyProof(copyId, registered.get(copyId))) {
                         return Optional.empty();
                     }
@@ -159,6 +221,35 @@ public class ExamCopyStore {
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("Ed25519 indisponible", e);
         }
+    }
+
+    /**
+     * Cle de marquage propre a un etablissement, derivee de la cle maitresse par
+     * HKDF-SHA256.
+     *
+     * <p>Defense en profondeur : meme si un code d'empreinte fuitait, il ne vaut rien
+     * dans un autre etablissement, puisque la cle qui l'a produit n'y est pas la meme.
+     * La derivation passe par la meme primitive que {@code FingerprintCode}, dont la
+     * signature reste inchangee -- ses vecteurs d'essai, recalcules independamment en
+     * Python, restent donc valables tels quels.
+     *
+     * <p>Mise en cache par etablissement : la derivation est deterministe, donc la
+     * recalculer a chaque exemplaire serait du travail pur.
+     */
+    private SecretKey markingKey(TenantId tenant) {
+        return markingKeys.computeIfAbsent(tenant, scope -> {
+            try {
+                var parameters = HKDFParameterSpec.ofExtract()
+                        .addIKM(masterMarkingKey)
+                        .addSalt(MARKING_LABEL)
+                        .thenExpand(scope.value().getBytes(StandardCharsets.UTF_8), 32);
+                byte[] derived = KDF.getInstance("HKDF-SHA256")
+                        .deriveData(parameters);
+                return new SecretKeySpec(derived, "HmacSHA256");
+            } catch (GeneralSecurityException e) {
+                throw new IllegalStateException("HKDF-SHA256 indisponible", e);
+            }
+        });
     }
 
     private static SecretKey newMarkingKey() {

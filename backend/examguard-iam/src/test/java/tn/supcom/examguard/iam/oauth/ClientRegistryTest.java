@@ -3,6 +3,7 @@ package tn.supcom.examguard.iam.oauth;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tn.supcom.examguard.domain.TenantId;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -17,6 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Enregistrement des clients, et comparaison exacte des URI de redirection. */
 class ClientRegistryTest {
+
+    private static final TenantId SUPCOM = TenantId.of("supcom");
 
     private static PropertiesClientRegistry registryFrom(Path file) {
         System.setProperty(PropertiesClientRegistry.CLIENTS_PROPERTY, file.toString());
@@ -47,8 +50,8 @@ class ClientRegistryTest {
     void readsMultipleRedirectUris(@TempDir Path dir) throws IOException {
         Path file = dir.resolve("clients.properties");
         Files.writeString(file, """
-                frontoffice = https://examguard.tr3m0x.me/callback https://127.0.0.1:8443/callback
-                admin = https://admin.examguard.tr3m0x.me/callback
+                frontoffice = supcom https://examguard.tr3m0x.me/callback https://127.0.0.1:8443/callback
+                admin = supcom https://admin.examguard.tr3m0x.me/callback
                 """, StandardCharsets.UTF_8);
 
         PropertiesClientRegistry registry = registryFrom(file);
@@ -64,7 +67,7 @@ class ClientRegistryTest {
     @Test
     @DisplayName("la comparaison des URI est exacte : aucune correspondance par prefixe")
     void redirectUriMatchingIsExact() {
-        OAuthClient client = new OAuthClient("frontoffice",
+        OAuthClient client = new OAuthClient(SUPCOM, "frontoffice",
                 Set.of("https://examguard.tr3m0x.me/callback"));
 
         assertTrue(client.allows("https://examguard.tr3m0x.me/callback"));
@@ -90,9 +93,11 @@ class ClientRegistryTest {
     void rejectsInsecureOrFragmentedUris(@TempDir Path dir) throws IOException {
         Path file = dir.resolve("clients.properties");
         Files.writeString(file, """
-                enclair = http://examguard.tr3m0x.me/callback
-                fragment = https://examguard.tr3m0x.me/callback#jeton
-                boucle = http://127.0.0.1:8443/callback
+                enclair = supcom http://examguard.tr3m0x.me/callback
+                fragment = supcom https://examguard.tr3m0x.me/callback#jeton
+                boucle = supcom http://127.0.0.1:8443/callback
+                sanslocataire = https://examguard.tr3m0x.me/callback
+                mauvaislocataire = LOCATAIRE_INVALIDE https://examguard.tr3m0x.me/callback
                 """, StandardCharsets.UTF_8);
 
         PropertiesClientRegistry registry = registryFrom(file);
@@ -103,6 +108,10 @@ class ClientRegistryTest {
         assertTrue(registry.findByClientId("fragment").isEmpty());
         // La boucle locale reste toleree pour le developpement de clients natifs.
         assertTrue(registry.findByClientId("boucle").isPresent());
+        // Sans locataire, ou avec un locataire mal forme : refuse, jamais rattache a un
+        // etablissement par defaut.
+        assertTrue(registry.findByClientId("sanslocataire").isEmpty());
+        assertTrue(registry.findByClientId("mauvaislocataire").isEmpty());
     }
 
     @Test
@@ -110,8 +119,9 @@ class ClientRegistryTest {
     void skipsMalformedEntries(@TempDir Path dir) throws IOException {
         Path file = dir.resolve("clients.properties");
         Files.writeString(file, """
-                valide = https://examguard.tr3m0x.me/callback
+                valide = supcom https://examguard.tr3m0x.me/callback
                 sansuri =
+                sansuripourlelocataire = supcom
                 """, StandardCharsets.UTF_8);
 
         PropertiesClientRegistry registry = registryFrom(file);
@@ -119,6 +129,7 @@ class ClientRegistryTest {
         assertEquals(1, registry.size());
         assertTrue(registry.findByClientId("valide").isPresent());
         assertTrue(registry.findByClientId("sansuri").isEmpty());
+        assertTrue(registry.findByClientId("sansuripourlelocataire").isEmpty());
     }
 
     @Test
@@ -133,10 +144,10 @@ class ClientRegistryTest {
     @DisplayName("un client sans identifiant ou sans URI ne peut pas etre construit")
     void refusesToBuildAnInvalidClient() {
         assertThrows(IllegalArgumentException.class,
-                () -> new OAuthClient("", Set.of("https://examguard.tr3m0x.me/callback")));
+                () -> new OAuthClient(SUPCOM, "", Set.of("https://examguard.tr3m0x.me/callback")));
         assertThrows(IllegalArgumentException.class,
-                () -> new OAuthClient("frontoffice", Set.of()));
+                () -> new OAuthClient(SUPCOM, "frontoffice", Set.of()));
         assertThrows(IllegalArgumentException.class,
-                () -> new OAuthClient("frontoffice", null));
+                () -> new OAuthClient(SUPCOM, "frontoffice", null));
     }
 }

@@ -3,6 +3,7 @@ package tn.supcom.examguard.iam.auth;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import tn.supcom.examguard.domain.Roles;
+import tn.supcom.examguard.domain.TenantId;
 
 import java.io.IOException;
 import java.io.Reader;
@@ -69,16 +70,31 @@ public class PropertiesUserRepository implements UserRepository {
 
         for (String username : raw.stringPropertyNames()) {
             parse(username, raw.getProperty(username))
-                    .ifPresent(account -> accounts.put(account.username(), account));
+                    .ifPresent(account -> accounts.put(
+                            key(account.tenant(), account.username()), account));
         }
         LOGGER.log(Level.INFO, () -> "Annuaire charge : " + accounts.size()
                 + " compte(s) depuis " + path);
     }
 
     @Override
-    public Optional<UserAccount> findByUsername(String username) {
-        return username == null ? Optional.empty()
-                : Optional.ofNullable(accounts.get(username.toLowerCase(Locale.ROOT)));
+    public Optional<UserAccount> findByUsername(TenantId tenant, String username) {
+        if (tenant == null || username == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(accounts.get(key(tenant, username)));
+    }
+
+    /**
+     * Cle composite de l'annuaire.
+     *
+     * <p>Le locataire et l'identifiant sont joints par une barre oblique, caractere
+     * qu'aucun des deux ne peut contenir -- {@link TenantId} l'interdit par sa forme, et
+     * {@code USERNAME} cote endpoint ne l'admet pas davantage. La cle est donc sans
+     * ambiguite : {@code a/b} ne peut venir que du couple ({@code a}, {@code b}).
+     */
+    private static String key(TenantId tenant, String username) {
+        return tenant.value() + '/' + username.trim().toLowerCase(Locale.ROOT);
     }
 
     @Override
@@ -87,24 +103,50 @@ public class PropertiesUserRepository implements UserRepository {
     }
 
     /**
-     * Analyse une ligne. Une ligne fautive est ignoree avec un avertissement plutot que
-     * de faire echouer le demarrage : un seul compte mal saisi ne doit pas priver les
-     * autres de service. L'identifiant du compte fautif est journalise, jamais son
-     * empreinte.
+     * Analyse une entree d'annuaire.
+     *
+     * <p>Une ligne fautive est ignoree avec un avertissement plutot que de faire
+     * echouer le demarrage : un seul compte mal saisi ne doit pas priver les autres de
+     * service. L'identifiant du compte fautif est journalise, jamais son empreinte.
+     *
+     * <pre>
+     *   &lt;locataire&gt;/&lt;identifiant&gt; = &lt;ROLE&gt;:&lt;empreinte Argon2id PHC&gt;
+     *   supcom/alice = ENSEIGNANT:$argon2id$v=19$m=65536,t=3,p=4$...
+     *   enit/alice   = AUDITEUR:$argon2id$v=19$m=65536,t=3,p=4$...
+     * </pre>
+     *
+     * <p>Les deux lignes ci-dessus sont <b>deux comptes distincts</b> : le meme
+     * identifiant dans deux etablissements ne designe pas la meme personne.
+     *
+     * <p>Une entree sans locataire est refusee, et non rattachee a un etablissement par
+     * defaut. Un defaut ici signifierait qu'une faute de frappe dans un fichier de
+     * configuration place silencieusement un compte chez le mauvais etablissement.
      */
-    private static Optional<UserAccount> parse(String username, String value) {
-        String account = username == null ? "" : username.trim().toLowerCase(Locale.ROOT);
+    private static Optional<UserAccount> parse(String entry, String value) {
+        String raw = entry == null ? "" : entry.trim();
+        int slash = raw.indexOf('/');
+        if (slash <= 0 || slash == raw.length() - 1) {
+            LOGGER.log(Level.WARNING, () -> "Entree d'annuaire ignoree"
+                    + " (attendu <locataire>/<identifiant>) : " + entry);
+            return Optional.empty();
+        }
+        Optional<TenantId> tenant = TenantId.parse(raw.substring(0, slash));
+        if (tenant.isEmpty()) {
+            LOGGER.log(Level.WARNING, () -> "Entree d'annuaire ignoree (locataire) : " + entry);
+            return Optional.empty();
+        }
+        String account = raw.substring(slash + 1).toLowerCase(Locale.ROOT);
         int separator = value == null ? -1 : value.indexOf(':');
         if (account.isEmpty() || separator < 0) {
-            LOGGER.log(Level.WARNING, () -> "Entree d'annuaire ignoree (format) : " + username);
+            LOGGER.log(Level.WARNING, () -> "Entree d'annuaire ignoree (format) : " + entry);
             return Optional.empty();
         }
         String role = value.substring(0, separator).trim().toUpperCase(Locale.ROOT);
         String hash = value.substring(separator + 1).trim();
         if (!Roles.isKnown(role) || hash.isEmpty()) {
-            LOGGER.log(Level.WARNING, () -> "Entree d'annuaire ignoree (role ou empreinte) : " + username);
+            LOGGER.log(Level.WARNING, () -> "Entree d'annuaire ignoree (role ou empreinte) : " + entry);
             return Optional.empty();
         }
-        return Optional.of(new UserAccount(account, hash, role, true));
+        return Optional.of(new UserAccount(tenant.get(), account, hash, role, true));
     }
 }

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tn.supcom.examguard.crypto.PasetoV4Public;
 import tn.supcom.examguard.domain.Roles;
+import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.domain.TokenClaims;
 import tn.supcom.examguard.domain.TokenPurpose;
 
@@ -22,6 +23,9 @@ class TokenVerifierTest {
     private static final String ISS = "examguard-iam";
     private static final String AUD = "examguard-api";
 
+    private static final TenantId SUPCOM = TenantId.of("supcom");
+    private static final TenantId ENIT = TenantId.of("enit");
+
     private static KeyPair iam;
     private static KeyPair impostor;
     private static TokenVerifier verifier;
@@ -36,7 +40,7 @@ class TokenVerifierTest {
     /** Un jeton d'acces en regle : pied {@code eg.access.v1}. */
     private static String token(KeyPair signer, TokenClaims claims) throws Exception {
         return PasetoV4Public.sign(signer.getPrivate(), claims.toJson(),
-                TokenPurpose.ACCESS.footer());
+                TokenPurpose.ACCESS.footer(SUPCOM));
     }
 
     private static TokenClaims valid(String role) {
@@ -47,7 +51,7 @@ class TokenVerifierTest {
     @DisplayName("un jeton emis par l'IAM est accepte avec son role")
     void acceptsAGenuineToken() throws Exception {
         TokenClaims issued = valid(Roles.RESPONSABLE_EXAMEN);
-        TokenClaims verified = verifier.verify(token(iam, issued)).orElseThrow();
+        TokenClaims verified = verifier.verify(SUPCOM, token(iam, issued)).orElseThrow();
         assertEquals("alice", verified.subject());
         assertEquals(Roles.RESPONSABLE_EXAMEN, verified.role());
         assertEquals(issued.tokenId(), verified.tokenId());
@@ -57,7 +61,7 @@ class TokenVerifierTest {
     @DisplayName("un jeton signe par une autre cle est refuse")
     void rejectsAForeignSigner() throws Exception {
         // Le coeur de la garantie : seule la cle de l'IAM ouvre l'API.
-        assertTrue(verifier.verify(token(impostor, valid(Roles.AUDITEUR))).isEmpty());
+        assertTrue(verifier.verify(SUPCOM, token(impostor, valid(Roles.AUDITEUR))).isEmpty());
     }
 
     @Test
@@ -66,7 +70,7 @@ class TokenVerifierTest {
         Instant longAgo = Instant.now().minus(Duration.ofHours(2));
         TokenClaims stale = TokenClaims.issue(ISS, AUD, "alice", Roles.AUDITEUR,
                 longAgo, Duration.ofMinutes(15));
-        assertTrue(verifier.verify(token(iam, stale)).isEmpty());
+        assertTrue(verifier.verify(SUPCOM, token(iam, stale)).isEmpty());
     }
 
     @Test
@@ -74,7 +78,7 @@ class TokenVerifierTest {
     void rejectsAnotherAudience() throws Exception {
         TokenClaims elsewhere = TokenClaims.issue(ISS, "examguard-admin", "alice",
                 Roles.ENSEIGNANT, Instant.now(), Duration.ofMinutes(15));
-        assertTrue(verifier.verify(token(iam, elsewhere)).isEmpty());
+        assertTrue(verifier.verify(SUPCOM, token(iam, elsewhere)).isEmpty());
     }
 
     @Test
@@ -82,7 +86,7 @@ class TokenVerifierTest {
     void rejectsAnotherIssuer() throws Exception {
         TokenClaims foreign = TokenClaims.issue("un-autre-iam", AUD, "alice",
                 Roles.ENSEIGNANT, Instant.now(), Duration.ofMinutes(15));
-        assertTrue(verifier.verify(token(iam, foreign)).isEmpty());
+        assertTrue(verifier.verify(SUPCOM, token(iam, foreign)).isEmpty());
     }
 
     @Test
@@ -106,7 +110,7 @@ class TokenVerifierTest {
             String forged = PasetoV4Public.HEADER
                     + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(altered)
                     + footer;
-            assertTrue(verifier.verify(forged).isEmpty(), "octet altere accepte : " + i);
+            assertTrue(verifier.verify(SUPCOM, forged).isEmpty(), "octet altere accepte : " + i);
         }
     }
 
@@ -117,7 +121,7 @@ class TokenVerifierTest {
         // service, jamais par une acceptation.
         TokenVerifier blind = new TokenVerifier(null);
         assertFalse(blind.isOperational());
-        assertTrue(blind.verify(token(iam, valid(Roles.AUDITEUR))).isEmpty());
+        assertTrue(blind.verify(SUPCOM, token(iam, valid(Roles.AUDITEUR))).isEmpty());
     }
 
     @Test
@@ -125,14 +129,14 @@ class TokenVerifierTest {
     void rejectsMalformedInput() {
         for (String candidate : new String[]{null, "", "Bearer", "v4.public.", "v4.local.AAAA",
                 "eyJhbGciOiJub25lIn0.eyJyb2xlIjoiQVVESVRFVVIifQ."}) {
-            assertTrue(verifier.verify(candidate).isEmpty(), "accepte a tort : " + candidate);
+            assertTrue(verifier.verify(SUPCOM, candidate).isEmpty(), "accepte a tort : " + candidate);
         }
     }
 
     @Test
     @DisplayName("le contexte de securite expose l'identite du jeton, sans hierarchie de roles")
     void securityContextExposesExactlyOneRole() throws Exception {
-        TokenClaims claims = verifier.verify(token(iam, valid(Roles.AUDITEUR))).orElseThrow();
+        TokenClaims claims = verifier.verify(SUPCOM, token(iam, valid(Roles.AUDITEUR))).orElseThrow();
         TokenSecurityContext context = new TokenSecurityContext(claims, true);
 
         assertEquals("alice", context.getUserPrincipal().getName());
@@ -163,9 +167,9 @@ class TokenVerifierTest {
         TokenClaims claims = TokenClaims.issue("examguard-iam", "examguard-api",
                 "mohamed.salah", Roles.ENSEIGNANT, Instant.now(), Duration.ofMinutes(15));
         String asCode = PasetoV4Public.sign(iam.getPrivate(), claims.toJson(),
-                TokenPurpose.AUTHORIZATION_CODE.footer());
+                TokenPurpose.AUTHORIZATION_CODE.footer(SUPCOM));
 
-        assertTrue(new TokenVerifier(iam.getPublic()).verify(asCode).isEmpty(),
+        assertTrue(new TokenVerifier(iam.getPublic()).verify(SUPCOM, asCode).isEmpty(),
                 "un jeton au pied eg.code.v1 ne doit pas etre accepte par l'API");
     }
 
@@ -176,9 +180,9 @@ class TokenVerifierTest {
         TokenClaims claims = TokenClaims.issue("examguard-iam", "examguard-iam",
                 "mohamed.salah", Roles.ENSEIGNANT, Instant.now(), Duration.ofHours(8));
         String asRefresh = PasetoV4Public.sign(iam.getPrivate(), claims.toJson(),
-                TokenPurpose.REFRESH.footer());
+                TokenPurpose.REFRESH.footer(SUPCOM));
 
-        assertTrue(new TokenVerifier(iam.getPublic()).verify(asRefresh).isEmpty(),
+        assertTrue(new TokenVerifier(iam.getPublic()).verify(SUPCOM, asRefresh).isEmpty(),
                 "un jeton de rafraichissement ne doit pas ouvrir l'API");
     }
 
@@ -191,7 +195,47 @@ class TokenVerifierTest {
                 "mohamed.salah", Roles.ENSEIGNANT, Instant.now(), Duration.ofMinutes(15));
         String noFooter = PasetoV4Public.sign(iam.getPrivate(), claims.toJson(), null);
 
-        assertTrue(new TokenVerifier(iam.getPublic()).verify(noFooter).isEmpty(),
+        assertTrue(new TokenVerifier(iam.getPublic()).verify(SUPCOM, noFooter).isEmpty(),
                 "un jeton sans pied ne doit plus etre accepte");
+    }
+
+    // ------------------------------------------- cloisonnement entre etablissements
+
+    @Test
+    @DisplayName("un jeton d'un etablissement est refuse sur les routes d'un autre")
+    void refusesATokenFromAnotherTenant() throws Exception {
+        // Le coeur du cloisonnement. Ce jeton est parfaitement valide : bonne cle, bon
+        // emetteur, bon destinataire, non expire, role reel. Il est simplement emis
+        // pour supcom, et presente sur /api/t/enit/... Il doit echouer.
+        String supcomToken = token(iam, valid(Roles.RESPONSABLE_EXAMEN));
+
+        assertTrue(verifier.verify(SUPCOM, supcomToken).isPresent(),
+                "le jeton doit etre valide chez lui");
+        assertTrue(verifier.verify(ENIT, supcomToken).isEmpty(),
+                "FUITE ENTRE ETABLISSEMENTS : le jeton de supcom ouvre enit");
+    }
+
+    @Test
+    @DisplayName("le refus inter-etablissement ne depend pas du role ni de la cle")
+    void tenantIsolationHoldsForEveryRole() throws Exception {
+        // Aucun role n'est privilegie au point de traverser la frontiere -- pas meme
+        // ADMINISTRATEUR, qui n'a de pouvoir que dans son propre etablissement.
+        for (String role : Roles.all()) {
+            TokenClaims claims = TokenClaims.issue("examguard-iam", "examguard-api",
+                    "mohamed.salah", role, Instant.now(), Duration.ofMinutes(15));
+            String forSupcom = PasetoV4Public.sign(iam.getPrivate(), claims.toJson(),
+                    TokenPurpose.ACCESS.footer(SUPCOM));
+
+            assertTrue(verifier.verify(ENIT, forSupcom).isEmpty(),
+                    "role traversant la frontiere : " + role);
+        }
+    }
+
+    @Test
+    @DisplayName("sans locataire, le verificateur refuse tout")
+    void failsClosedWithoutATenant() throws Exception {
+        // Le cas d'une route non cloisonnee ou un jeton serait quand meme presente :
+        // aucun pied ne peut etre attendu, donc rien ne peut etre accepte.
+        assertTrue(verifier.verify(null, token(iam, valid(Roles.AUDITEUR))).isEmpty());
     }
 }

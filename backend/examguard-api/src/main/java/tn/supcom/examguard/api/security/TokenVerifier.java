@@ -3,6 +3,7 @@ package tn.supcom.examguard.api.security;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import tn.supcom.examguard.crypto.PasetoV4Public;
+import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.domain.TokenClaims;
 import tn.supcom.examguard.domain.TokenPurpose;
 
@@ -97,13 +98,22 @@ public class TokenVerifier {
      * <p>Un jeton de rafraichissement echoue ici deux fois : sur son pied, puis sur son
      * destinataire ({@code examguard-iam} et non {@code examguard-api}).
      *
+     * <p><b>Le cloisonnement entre etablissements passe par le meme controle.</b> Le
+     * pied attendu est {@code eg.access.v1:<locataire>}, ou le locataire est celui
+     * resolu depuis le chemin de la requete. Un jeton parfaitement valide emis pour
+     * {@code supcom} et presente sur {@code /api/t/enit/...} echoue donc a la premiere
+     * comparaison, en temps constant, sans qu'aucune revendication ne soit lue et sans
+     * qu'aucun appelant n'ait a penser a comparer un champ d'etablissement. C'est ce qui
+     * rend l'isolation structurelle plutot que conventionnelle.
+     *
+     * @param tenant l'etablissement resolu depuis le chemin, jamais {@code null}
      * @return vide pour toute raison de refus, sans distinction
      */
-    public Optional<TokenClaims> verify(String token) {
-        if (verificationKey == null) {
+    public Optional<TokenClaims> verify(TenantId tenant, String token) {
+        if (verificationKey == null || tenant == null) {
             return Optional.empty();
         }
-        return PasetoV4Public.verify(verificationKey, token, TokenPurpose.ACCESS.footer())
+        return PasetoV4Public.verify(verificationKey, token, TokenPurpose.ACCESS.footer(tenant))
                 .flatMap(TokenClaims::fromJson)
                 .filter(claims -> claims.isAcceptableAt(
                         Instant.now(), expectedIssuer(), expectedAudience()));

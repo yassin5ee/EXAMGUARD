@@ -4,6 +4,7 @@ import jakarta.json.Json;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonReader;
 import tn.supcom.examguard.domain.Roles;
+import tn.supcom.examguard.domain.TenantId;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -22,11 +23,16 @@ import java.util.UUID;
  * l'etape d'echange aura besoin de savoir.
  *
  * <pre>
- *   code = v4.public.BASE64URL(charge_utile ‖ signature).BASE64URL("eg.code.v1")
+ *   code = v4.public.BASE64URL(charge_utile ‖ signature).BASE64URL("eg.code.v1:supcom")
  *
  *   charge utile = { sub, role, client_id, redirect_uri, code_challenge,
  *                    jti, iat, exp }
  * </pre>
+ *
+ * <p>Le locataire est dans le <b>pied</b>, pas dans la charge utile : une seule source
+ * de verite, verifiee avant toute lecture. Un code emis pour {@code supcom} echoue donc
+ * a la verification d'un echange mene pour {@code enit}, sans qu'aucun champ n'ait a
+ * etre compare.
  *
  * <p><b>Ce que chaque liaison empeche.</b> Aucune n'est decorative :
  * <ul>
@@ -48,6 +54,7 @@ import java.util.UUID;
  * toute facon. Ce qui n'y figure pas, c'est le verifieur.
  */
 public record AuthorizationCode(
+        TenantId tenant,
         String subject,
         String role,
         String clientId,
@@ -68,6 +75,9 @@ public record AuthorizationCode(
     public static final Duration LIFETIME = Duration.ofSeconds(60);
 
     public AuthorizationCode {
+        if (tenant == null) {
+            throw new IllegalArgumentException("le locataire est obligatoire");
+        }
         if (subject == null || subject.isBlank() || clientId == null || clientId.isBlank()
                 || redirectUri == null || redirectUri.isBlank()
                 || codeChallenge == null || codeChallenge.isBlank()
@@ -84,10 +94,11 @@ public record AuthorizationCode(
     }
 
     /** Fabrique un code valide pour {@link #LIFETIME} a partir de {@code now}. */
-    public static AuthorizationCode issue(String subject, String role, String clientId,
-                                          String redirectUri, String codeChallenge, Instant now) {
-        return new AuthorizationCode(subject, role, clientId, redirectUri, codeChallenge,
-                UUID.randomUUID().toString(), now, now.plus(LIFETIME));
+    public static AuthorizationCode issue(TenantId tenant, String subject, String role,
+                                          String clientId, String redirectUri,
+                                          String codeChallenge, Instant now) {
+        return new AuthorizationCode(tenant, subject, role, clientId, redirectUri,
+                codeChallenge, UUID.randomUUID().toString(), now, now.plus(LIFETIME));
     }
 
     public byte[] toJson() {
@@ -105,14 +116,22 @@ public record AuthorizationCode(
                 .getBytes(StandardCharsets.UTF_8);
     }
 
-    /** Relit une charge utile ; vide pour tout contenu illisible ou incoherent. */
-    public static Optional<AuthorizationCode> fromJson(byte[] payload) {
-        if (payload == null || payload.length == 0) {
+    /**
+     * Relit une charge utile ; vide pour tout contenu illisible ou incoherent.
+     *
+     * <p>Le locataire n'est pas dans la charge utile : il est <b>fourni par
+     * l'appelant</b>, qui l'a obtenu du pied deja verifie. C'est ce qui garantit qu'un
+     * code relu porte le locataire contre lequel sa signature a ete controlee, et non
+     * un locataire que la charge utile aurait pu annoncer.
+     */
+    public static Optional<AuthorizationCode> fromJson(TenantId tenant, byte[] payload) {
+        if (tenant == null || payload == null || payload.length == 0) {
             return Optional.empty();
         }
         try (JsonReader reader = Json.createReader(new ByteArrayInputStream(payload))) {
             JsonObject json = reader.readObject();
             return Optional.of(new AuthorizationCode(
+                    tenant,
                     json.getString("sub"),
                     json.getString("role"),
                     json.getString("cid"),

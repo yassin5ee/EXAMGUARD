@@ -15,6 +15,7 @@ import jakarta.ws.rs.core.Response;
 import tn.supcom.examguard.crypto.Argon2idHasher;
 import tn.supcom.examguard.crypto.ClientPasswordHash;
 import tn.supcom.examguard.crypto.Pkce;
+import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.iam.auth.TokenIssuer;
 import tn.supcom.examguard.iam.auth.UserAccount;
 import tn.supcom.examguard.iam.auth.UserRepository;
@@ -49,6 +50,13 @@ import java.util.regex.Pattern;
  * <p>Inverser 1-2 et 3 donnerait une redirection ouverte : le serveur renverrait le
  * navigateur vers une URI non verifiee, depuis un domaine de confiance. C'est l'erreur
  * la plus courante dans les implementations maison de ce flot.
+ *
+ * <p><b>L'etablissement vient du client enregistre</b>, jamais d'un parametre de la
+ * requete. Le client est deja valide a l'etape 1, et chaque client appartient a
+ * exactement un etablissement : le locataire est donc connu sans que l'appelant ait
+ * la moindre prise sur lui. Un parametre {@code tenant} que le navigateur pourrait
+ * choisir serait precisement le contraire -- une invitation a s'authentifier contre
+ * l'annuaire d'un autre etablissement.
  */
 @Path("/oauth/authorize")
 @RequestScoped
@@ -136,6 +144,9 @@ public class AuthorizeResource {
         if (client.isEmpty()) {
             return localError("Client ou URI de redirection non reconnu.");
         }
+        // Le locataire de toute la transaction, determine par l'enregistrement du
+        // client et par rien d'autre.
+        TenantId tenant = client.get().tenant();
         Optional<OAuthError> parameterError =
                 validateParameters(responseType, state, codeChallenge, codeChallengeMethod);
         if (parameterError.isPresent()) {
@@ -149,24 +160,24 @@ public class AuthorizeResource {
         byte[] secret = ClientPasswordHash.decode(
                 ClientPasswordHash.of(password.toCharArray()));
         try {
-            Optional<UserAccount> found = users.findByUsername(username);
+            Optional<UserAccount> found = users.findByUsername(tenant, username);
             if (found.isEmpty() || !found.get().enabled()) {
                 // Cout egal au cas nominal : le temps de reponse ne dit pas si le
                 // compte existe.
                 Argon2idHasher.dummyVerify(secret);
-                return refused(username, "compte inconnu ou desactive",
+                return refused(tenant + "/" + username, "compte inconnu ou desactive",
                         clientId, redirectUri, state, codeChallenge, codeChallengeMethod);
             }
             UserAccount account = found.get();
             if (!Argon2idHasher.verify(secret, account.passwordHash())) {
-                return refused(username, "empreinte non concordante",
+                return refused(tenant + "/" + username, "empreinte non concordante",
                         clientId, redirectUri, state, codeChallenge, codeChallengeMethod);
             }
 
-            AuthorizationCode code = AuthorizationCode.issue(account.username(),
+            AuthorizationCode code = AuthorizationCode.issue(tenant, account.username(),
                     account.role(), clientId, redirectUri, codeChallenge, Instant.now());
             String signed = tokens.signAuthorizationCode(code);
-            LOGGER.log(Level.INFO, () -> "Code delivre : " + account.username()
+            LOGGER.log(Level.INFO, () -> "Code delivre : " + tenant + "/" + account.username()
                     + " (" + account.role() + ") pour " + clientId);
 
             // 302 vers le client, code et state en chaine de requete.

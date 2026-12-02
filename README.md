@@ -27,7 +27,8 @@ Réacteur Maven à six modules. Les dépendances ne vont que vers le bas : le mo
 dissimulation ne connaît pas REST, le domaine ne connaît aucun moteur.
 
 ```
-examguard-domain      Roles, TokenClaims, TokenPurpose      invariants métier
+examguard-domain      Roles, TenantId, TokenClaims,         invariants métier
+                      TokenPurpose
 examguard-crypto      PasetoV4Public, Argon2idHasher, Pkce,  primitives
                       ClientPasswordHash, Ed25519Keys, Nonces
 examguard-marking     PdfFingerprint, FingerprintCode,       dissimulation
@@ -37,7 +38,8 @@ examguard-iam         AuthorizeResource, TokenResource,      → iam-1.0.war
                       TokenIssuer, PropertiesClientRegistry,
                       PropertiesUserRepository, LoginPage
 examguard-api         ExamCopyResource, ExamCopyStore,       → api-1.0.war
-                      AccessDecision + 2 filtres
+                      AccessDecision + 2 filtres,
+                      RequestTenant
 examguard-arch-tests  SecurityAnnotationRules               barrière de construction
 ```
 
@@ -50,6 +52,64 @@ port 443. Undertow route sur l'en-tête `Host`.
 | `admin-host` | `admin.examguard.tr3m0x.me` | PWA administration |
 | `api-host` | `api.examguard.tr3m0x.me` | `api-1.0.war` |
 | `iam-host` | `iam.examguard.tr3m0x.me` | `iam-1.0.war` |
+
+---
+
+## Multi-établissement
+
+Une instance sert plusieurs établissements. Le cloisonnement passe par **le pied du
+jeton PASETO**, pas par une comparaison de champ :
+
+```
+  /api/t/supcom/exam-copies/{id}/download
+            │
+            └─ segment de chemin → pied attendu « eg.access.v1:supcom »
+                                              │
+  Authorization: Bearer v4.public.<charge>.<pied>
+                                              │
+                           comparaison en temps constant AVANT toute lecture
+```
+
+Une seule clé Ed25519 signe pour tous les établissements. Ce qui sépare les jetons,
+c'est leur pied — `eg.access.v1:supcom` contre `eg.access.v1:enit` — et comme le pied
+entre dans la Pre-Authentication Encoding, il entre dans la signature : il n'est pas
+plus modifiable que la charge utile.
+
+**Pourquoi le locataire vient du chemin et non du jeton.** C'est contre-intuitif — le
+jeton est signé, le chemin ne l'est pas. Mais le chemin sert à construire le *pied
+attendu*. Si l'appelant annonce un établissement qui n'est pas celui pour lequel son
+jeton a été émis, la vérification de signature échoue. Le chemin n'a donc pas besoin
+d'être digne de confiance, il a besoin d'être **déclaré**. Lire le locataire *dans* le
+jeton aurait l'effet inverse : plus rien à confronter, et l'isolation redeviendrait une
+comparaison de champ qu'il faut penser à écrire partout.
+
+| Où | Comment le locataire est obtenu | Pourquoi |
+|---|---|---|
+| `/oauth/authorize` | l'enregistrement du `client_id` | aucun paramètre que le navigateur contrôle ne le change |
+| `/oauth/token` | l'enregistrement du `client_id` | idem, et `client_id` est obligatoire sur les deux grants |
+| `/api/t/{tenant}/…` | le segment de chemin | déclaré par l'appelant, puis confronté au pied signé |
+
+**Le compilateur fait respecter le cloisonnement.** Il n'existe aucune variante sans
+locataire de `UserRepository.findByUsername`, de `TokenIssuer.sign*`/`verify*`, de
+`TokenPurpose.footer` ni des quatre opérations d'`ExamCopyStore`. Le magasin est indexé
+par un `CopyKey(TenantId, UUID)` : une requête qui ne nomme pas son établissement **ne
+compile pas**. Ce n'est pas une discipline de relecture, c'est une erreur de
+compilation.
+
+**Ce que cela a corrigé.** Avant le cloisonnement, deux méthodes du magasin étaient
+aveugles à l'appelant : `verify` ne recevait aucune identité, et `identify` parcourait
+*tout* le magasin. Un auditeur pouvait soumettre un document fuité et apprendre qu'il
+s'agissait de l'exemplaire d'un autre établissement. Pour une plateforme dont l'objet
+même est de tracer les fuites de sujets, c'était la fuite.
+
+**Défense en profondeur sur le marquage.** La clé de marquage est dérivée par
+établissement (HKDF-SHA256, étiquette `ExamGuard/marking/tenant/v1`). Même si un code
+d'empreinte fuitait, il ne vaut rien ailleurs — la clé qui l'a produit n'y est pas la
+même. `FingerprintCode` est inchangé, donc ses vecteurs d'essai recalculés
+indépendamment en Python restent valables tels quels.
+
+**Un même identifiant dans deux établissements désigne deux personnes.** `supcom/alice`
+et `enit/alice` sont deux comptes, deux empreintes, deux jeux de droits.
 
 ---
 
@@ -77,7 +137,7 @@ n'est jamais saisi dans la PWA : elle redirige vers l'IAM, et ne reçoit qu'un c
                                   64 Mio · 3 passes · 4 voies
                                          │
                                   ③ code = PASETO v4.public
-                                     pied « eg.code.v1 », 60 s
+                                     pied « eg.code.v1:<tenant> », 60 s
                                      lié à client_id, redirect_uri,
                                      challenge, jti
          ◄──────────────────────────────┘
@@ -89,12 +149,12 @@ n'est jamais saisi dans la PWA : elle redirige vers l'IAM, et ne reçoit qu'un c
          └──────────────────────────────►
                                   7 contrôles (voir plus bas)
                                          │
-                                  ⑤ access_token  « eg.access.v1 », 15 min
-                                     refresh_token « eg.refresh.v1 », 8 h
+                                  ⑤ access_token  « eg.access.v1:<tenant> », 15 min
+                                     refresh_token « eg.refresh.v1:<tenant> », 8 h
          ◄──────────────────────────────┘
   Authorization: Bearer v4.public.…
          └──────────────────────────────────────────────────────────►
-                                                          ⑥ pied eg.access.v1
+                                                          ⑥ pied eg.access.v1:<tenant>
                                                           signature Ed25519
                                                           iss · aud · exp
                                                           @RolesAllowed
@@ -104,7 +164,7 @@ n'est jamais saisi dans la PWA : elle redirige vers l'IAM, et ne reçoit qu'un c
 
 | # | Contrôle | Ce qu'il empêche |
 |---|---|---|
-| 1 | pied `eg.code.v1` | qu'un jeton d'accès ou de rafraîchissement serve de code |
+| 1 | pied `eg.code.v1:<tenant>` | qu'un jeton d'accès ou de rafraîchissement serve de code, **et qu'un code d'un autre établissement soit échangé ici** |
 | 2 | signature Ed25519 | un code fabriqué ou retouché |
 | 3 | expiration (60 s) | le rejeu tardif d'un code intercepté |
 | 4 | `client_id` | qu'un autre client enregistré échange le code |
@@ -174,10 +234,10 @@ comptes et **n'a accès ni aux sujets ni à l'investigation**.
 
 | Route | Rôle |
 |---|---|
-| `POST /api/exam-copies` | `ENSEIGNANT` |
-| `GET /api/exam-copies/{id}/download` | `RESPONSABLE_EXAMEN` |
-| `POST /api/exam-copies/verify` | `AUDITEUR` |
-| `POST /api/exam-copies/identify` | `AUDITEUR` |
+| `POST /api/t/{tenant}/exam-copies` | `ENSEIGNANT` |
+| `GET /api/t/{tenant}/exam-copies/{id}/download` | `RESPONSABLE_EXAMEN` |
+| `POST /api/t/{tenant}/exam-copies/verify` | `AUDITEUR` |
+| `POST /api/t/{tenant}/exam-copies/identify` | `AUDITEUR` |
 | `GET`/`POST /iam/oauth/authorize` | `@PermitAll`, assumé — on ne peut pas exiger un jeton pour en obtenir un |
 | `POST /iam/oauth/token` | `@PermitAll`, assumé — protégé par PKCE, non par un rôle |
 | `GET /iam/oauth/paseto-key`, métadonnées | `@PermitAll`, assumé — une clé publique est faite pour être publiée |
@@ -198,7 +258,12 @@ conditions extérieures au code — un paramètre de déploiement, un domaine de
 associé, un `web.xml` cohérent — dont aucune n'échoue bruyamment. Si l'une manque, les
 annotations deviennent de la décoration et les routes s'ouvrent, en silence.
 
-**Anti-IDOR.** `GET /exam-copies/{id}/download` prend le destinataire dans
+**Anti-IDOR et anti-BOLA.** Le rôle dit *quoi*, l'établissement dit *où*, et le
+destinataire dit *à qui* — trois questions distinctes, trois contrôles distincts. Un
+`RESPONSABLE_EXAMEN` a son rôle partout, mais son jeton ne vaut que dans son propre
+établissement, et il ne télécharge que les exemplaires qui lui sont adressés.
+
+`GET /t/{tenant}/exam-copies/{id}/download` prend le destinataire dans
 `SecurityContext.getUserPrincipal()`, jamais dans un paramètre, et répond identiquement
 pour « inexistant » et « pas à vous » — un code distinct serait un oracle d'existence.
 
@@ -223,6 +288,19 @@ configuration l'annuaire est vide et toute connexion échoue. Un jeu de comptes 
 démonstration commis serait devenu, le jour du déploiement, un jeu de comptes de
 production.
 
+Chaque entrée est qualifiée par son établissement, et aucune ne peut s'en passer :
+
+```properties
+# /etc/examguard/examguard-users.properties
+# <locataire>/<identifiant> = <ROLE>:<empreinte Argon2id PHC>
+supcom/alice = ENSEIGNANT:$argon2id$v=19$m=65536,t=3,p=4$...
+enit/alice   = AUDITEUR:$argon2id$v=19$m=65536,t=3,p=4$...
+```
+
+Les deux lignes sont **deux comptes distincts**. Une entrée sans locataire est refusée,
+jamais rattachée à un établissement par défaut : un défaut ici signifierait qu'une faute
+de frappe place silencieusement un compte chez le mauvais établissement.
+
 ```bash
 CP="backend/examguard-iam/target/classes:backend/examguard-crypto/target/classes:\
 backend/examguard-domain/target/classes:$(ls ~/.m2/repository/org/bouncycastle/bcprov-jdk18on/*/bcprov-jdk18on-*.jar | head -1)"
@@ -230,8 +308,10 @@ backend/examguard-domain/target/classes:$(ls ~/.m2/repository/org/bouncycastle/b
 # une paire de clés Ed25519 : clé privée pour l'IAM, clé publique pour l'API
 java -cp "$CP" tn.supcom.examguard.iam.tool.HashPassword --signing-key
 
-# une ligne d'annuaire (mot de passe lu sans écho, jamais en argument)
-java -cp "$CP" tn.supcom.examguard.iam.tool.HashPassword alice ENSEIGNANT >> examguard-users.properties
+# une ligne d'annuaire : <locataire> <identifiant> <ROLE>
+# (mot de passe lu sans écho, jamais en argument)
+java -cp "$CP" tn.supcom.examguard.iam.tool.HashPassword supcom alice ENSEIGNANT \
+  >> examguard-users.properties
 ```
 
 ### Enregistrer les clients OAuth
@@ -243,10 +323,17 @@ personne n'a relue.
 
 ```properties
 # /etc/examguard/examguard-clients.properties
-# <client_id> = <redirect_uri> [<redirect_uri> ...]
-frontoffice = https://examguard.tr3m0x.me/callback
-admin       = https://admin.examguard.tr3m0x.me/callback
+# <client_id> = <locataire> <redirect_uri> [<redirect_uri> ...]
+frontoffice-supcom = supcom https://examguard.tr3m0x.me/callback
+admin-supcom       = supcom https://admin.examguard.tr3m0x.me/callback
+frontoffice-enit   = enit   https://enit.examguard.tr3m0x.me/callback
 ```
+
+**Le locataire est le premier champ, et il est obligatoire.** C'est lui qui détermine
+l'établissement de toute la transaction OAuth — et comme il vient de l'enregistrement du
+client, aucun paramètre que le navigateur contrôle ne peut le changer. Un paramètre
+`tenant` que l'appelant choisirait serait exactement le contraire : une invitation à
+s'authentifier contre l'annuaire d'un autre établissement.
 
 Les URI sont comparées **caractère par caractère** — OAuth 2.1 retire la correspondance
 par préfixe d'OAuth 2.0, parce qu'elle laissait passer
@@ -274,6 +361,7 @@ configuration se traduit par un refus de service, jamais par une acceptation.
 CA="$(mkcert -CAROOT)/rootCA.pem"
 IAM=https://iam.examguard.local:8443/iam/oauth
 REDIRECT=https://examguard.local:8443/callback
+TENANT=supcom
 
 # ① PKCE : le vérifieur reste ici, seul son condensé part vers le serveur
 VERIFIER=$(openssl rand 32 | basenc --base64url | tr -d '=')
@@ -284,7 +372,7 @@ CHALLENGE=$(printf '%s' "$VERIFIER" | openssl dgst -sha256 -binary \
 #    (-D : on garde les en-têtes pour lire le Location de la redirection)
 CODE=$(curl -sS --cacert "$CA" -D - -o /dev/null \
   --data-urlencode 'response_type=code' \
-  --data-urlencode 'client_id=frontoffice' \
+  --data-urlencode "client_id=frontoffice-$TENANT" \
   --data-urlencode "redirect_uri=$REDIRECT" \
   --data-urlencode 'state=xyz' \
   --data-urlencode "code_challenge=$CHALLENGE" \
@@ -297,19 +385,27 @@ CODE=$(curl -sS --cacert "$CA" -D - -o /dev/null \
 TOKEN=$(curl -sS --cacert "$CA" "$IAM/token" \
   --data-urlencode 'grant_type=authorization_code' \
   --data-urlencode "code=$CODE" \
-  --data-urlencode 'client_id=frontoffice' \
+  --data-urlencode "client_id=frontoffice-$TENANT" \
   --data-urlencode "redirect_uri=$REDIRECT" \
   --data-urlencode "code_verifier=$VERIFIER" | jq -r .access_token)
 
-# ④ l'API vérifie le jeton avec la seule clé publique
+# ④ l'API vérifie le jeton — le chemin déclare l'établissement
+API=https://api.examguard.local:8443/api
 curl -sS --cacert "$CA" -H "Authorization: Bearer $TOKEN" \
-  https://api.examguard.local:8443/api/health
+  "$API/t/$TENANT/exam-copies/identify" --data-binary @sujet.pdf \
+  -H 'Content-Type: application/pdf'
+
+# ⑤ le même jeton sur un AUTRE établissement : 401, le pied ne concorde pas
+curl -sS -o /dev/null -w '%{http_code}\n' --cacert "$CA" \
+  -H "Authorization: Bearer $TOKEN" \
+  "$API/t/enit/exam-copies/identify" --data-binary @sujet.pdf \
+  -H 'Content-Type: application/pdf'
 
 # et le rejeu du même code est refusé — invalid_grant
 curl -sS --cacert "$CA" "$IAM/token" \
   --data-urlencode 'grant_type=authorization_code' \
   --data-urlencode "code=$CODE" \
-  --data-urlencode 'client_id=frontoffice' \
+  --data-urlencode "client_id=frontoffice-$TENANT" \
   --data-urlencode "redirect_uri=$REDIRECT" \
   --data-urlencode "code_verifier=$VERIFIER" | jq -r .error
 ```
@@ -325,16 +421,16 @@ curl -sS --cacert "$CA" "$IAM/paseto-key" | jq -r .public_key
 ## Vérification
 
 ```
-117 tests, 0 échec     ./mvnw -B clean verify
+134 tests, 0 échec     ./mvnw -B clean verify
 ```
 
 | Module | Ce que les tests établissent |
 |---|---|
 | `crypto` | vecteur SHA3-224 du NIST ; Argon2id conforme RFC 9106 §4, sel aléatoire, paramètres relus dans l'empreinte, coût du calcul factice égal au réel ; PASETO — les 64 bits de charge utile altérés un à un sont tous refusés, `v4.local`/`v2.public`/casse modifiée refusés, encodage non canonique refusé, confusion charge utile/pied impossible ; PKCE — vecteur d'essai de la RFC 7636 annexe B, `plain` refusé même demandé, casse de la méthode non négociable, bornes 43–128 de la RFC, alphabet non réservé |
-| `domain` | aller-retour des revendications, rôle inconnu refusé, expiration, tolérance d'horloge de 30 s, destinataire et émetteur vérifiés |
+| `domain` | aller-retour des revendications, rôle inconnu refusé, expiration, tolérance d'horloge de 30 s, destinataire et émetteur vérifiés ; `TenantId` — `../`, `/`, `%2f`, `:`, octet nul et saut de ligne tous refusés, bornes de longueur, pied sans locataire impossible à construire, les 3 objectifs restent distincts dans un établissement |
 | `marking` | trois vecteurs calculés **indépendamment en Python** (`hmac`, `binascii.crc_hqx`) ; CRC attrapant chacune des 64 corruptions d'un bit ; 1000 distributions, 1000 identifiants distincts ; empreinte retrouvée après mise à l'échelle et translation de la page |
-| `api` | matrice complète des droits contre les vraies annotations ; `ADMINISTRATEUR` refusé sur les quatre routes métier ; méthode sans annotation fermée ; `@RolesAllowed({})` n'autorise personne ; annotation de classe ignorée ; jeton d'un autre signataire, expiré, pour un autre destinataire, altéré — tous refusés ; sans clé, tout refusé ; **confusion de jetons** — code d'autorisation, jeton de rafraîchissement et jeton sans pied tous refusés à l'API |
-| `iam` | parcours complet mot de passe → SHA3-224 → Argon2id → code → échange PKCE → jeton d'accès ; **les sept contrôles mis en échec un à un** ; octroi sans état — une instance qui n'a jamais vu l'autorisation honore le code ; code altéré d'un bit refusé ; rejeu refusé, y compris sous 32 échanges concurrents où **un seul** aboutit ; comparaison exacte des `redirect_uri` (préfixe, remontée de chemin, barre finale, `http` — tous refusés) ; XSS réfléchi dans le formulaire de connexion neutralisé, évasion d'attribut comprise ; ligne d'annuaire fautive ignorée sans priver les autres ; clé illisible fatale au démarrage |
+| `api` | matrice complète des droits contre les vraies annotations ; `ADMINISTRATEUR` refusé sur les quatre routes métier ; méthode sans annotation fermée ; `@RolesAllowed({})` n'autorise personne ; annotation de classe ignorée ; jeton d'un autre signataire, expiré, pour un autre destinataire, altéré — tous refusés ; sans clé, tout refusé ; **confusion de jetons** — code d'autorisation, jeton de rafraîchissement et jeton sans pied tous refusés à l'API ; **cloisonnement** — un jeton valide d'un établissement refusé sur un autre, pour les quatre rôles, `ADMINISTRATEUR` compris ; sans locataire, tout refusé ; le magasin refuse de vérifier, télécharger ou identifier l'exemplaire d'un autre établissement, y compris par le chemin d'empreinte géométrique ; deux établissements distribuant le même sujet produisent des exemplaires distincts |
+| `iam` | parcours complet mot de passe → SHA3-224 → Argon2id → code → échange PKCE → jeton d'accès ; **les sept contrôles mis en échec un à un** ; octroi sans état — une instance qui n'a jamais vu l'autorisation honore le code ; code altéré d'un bit refusé ; rejeu refusé, y compris sous 32 échanges concurrents où **un seul** aboutit ; comparaison exacte des `redirect_uri` (préfixe, remontée de chemin, barre finale, `http` — tous refusés) ; XSS réfléchi dans le formulaire de connexion neutralisé, évasion d'attribut comprise ; ligne d'annuaire fautive ignorée sans priver les autres ; clé illisible fatale au démarrage ; **cloisonnement** — code et jeton de rafraîchissement d'un établissement refusés par un autre, `supcom/alice` et `enit/alice` sont deux identités, entrée d'annuaire ou client sans locataire refusé |
 | `arch-tests` | ES-AUZ-01 sur `api-1.0.war` et `iam-1.0.war` |
 
 **Transport**, mesuré sur WildFly 42.0.0.Final / Java 25 : 16 assertions HTTP au-dessus
@@ -357,6 +453,7 @@ rubrique est le résultat attendu, non un défaut.
 | ✅ | Dissimulation — empreinte PDF géométrique, 3× redondance, ajustement moindres carrés |
 | ✅ | C-I-D — AES-256-GCM, SHA-256, preuves Ed25519 |
 | ✅ | Identité — **OAuth 2.1, code d'autorisation + PKCE S256**, octroi sans état, PASETO v4.public, Argon2id, pré-hachage SHA3-224, contrôle d'accès appliqué |
+| ✅ | **Multi-établissement** — cloisonnement porté par le pied du jeton, imposé par le compilateur, clés de marquage dérivées par établissement |
 | 🔜 | **Persistance PostgreSQL** — `UserRepository` et `ExamCopyStore` sont en mémoire ; l'interface `UserRepository` est la couture par laquelle une implémentation JPA se substitue sans toucher aux appelants |
 | 🔜 | `credential-store` Elytron (ES-CRY-03), pour que les clés ne transitent plus par des propriétés système |
 | 🔜 | Détection de réutilisation des jetons de rafraîchissement, registre de révocation, second facteur TOTP |
@@ -368,8 +465,19 @@ rubrique est le résultat attendu, non un défaut.
 - **Stockage en mémoire.** `ExamCopyStore` plafonne à 4 exemplaires et ses clés sont
   tirées au démarrage : un redéploiement rend les preuves précédentes invérifiables. La
   classe le dit dès sa première ligne. C'est le prochain chantier.
-- **L'annuaire est lu une fois, au démarrage.** Changer un compte demande un
-  redéploiement. La bascule vers PostgreSQL lève cette limite.
+- **L'annuaire est lu une fois, au démarrage.** Changer un compte — ou ajouter un
+  établissement — demande un redéploiement. La bascule vers PostgreSQL lève cette limite.
+- **Les établissements partagent une origine navigateur.** Le cloisonnement est complet
+  côté serveur, mais `/api/t/supcom/…` et `/api/t/enit/…` sont le même hôte : cookies,
+  `localStorage` et CSP ne sont pas séparés par le navigateur. Un sous-domaine par
+  établissement l'apporterait, au prix d'un certificat joker — donc d'un changement
+  d'enregistrement CAA, qui interdit aujourd'hui explicitement les jokers, et d'un passage
+  de la validation HTTP-01 à DNS-01. Le choix est assumé, pas oublié.
+- **Une seule clé signe pour tous les établissements.** Le cloisonnement est
+  cryptographique dans son effet — le pied entre dans la signature — mais pas dans sa
+  clé : compromettre la clé compromet tous les établissements à la fois. Des clés par
+  établissement supprimeraient ce couplage, au prix d'une distribution de clés publiques
+  par établissement sur l'API.
 - **Pas de révocation.** La seule borne sur un jeton d'accès volé est son expiration,
   d'où les quinze minutes. Le `jti` est déjà émis, en prévision d'un registre.
 - **L'unicité d'usage des codes est le seul état qui subsiste, et il est local.**

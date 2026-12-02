@@ -4,6 +4,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import tn.supcom.examguard.crypto.Ed25519Keys;
 import tn.supcom.examguard.crypto.PasetoV4Public;
+import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.domain.TokenClaims;
 import tn.supcom.examguard.domain.TokenPurpose;
 import tn.supcom.examguard.iam.oauth.AuthorizationCode;
@@ -129,53 +130,66 @@ public class TokenIssuer {
 
     // ------------------------------------------------------------------ codes
 
-    /** Signe un code d'autorisation. Pied {@code eg.code.v1}. */
+    /** Signe un code d'autorisation. Pied {@code eg.code.v1:<locataire>}. */
     public String signAuthorizationCode(AuthorizationCode code) throws GeneralSecurityException {
         return PasetoV4Public.sign(signingKey(), code.toJson(),
-                TokenPurpose.AUTHORIZATION_CODE.footer());
+                TokenPurpose.AUTHORIZATION_CODE.footer(code.tenant()));
     }
 
     /**
-     * Verifie un code d'autorisation : pied, signature, puis coherence de la charge
-     * utile. L'expiration et l'unicite d'usage restent a la charge de l'appelant, qui
-     * seul sait quoi en faire.
+     * Verifie un code d'autorisation <b>pour un etablissement donne</b> : pied,
+     * signature, puis coherence de la charge utile. L'expiration et l'unicite d'usage
+     * restent a la charge de l'appelant, qui seul sait quoi en faire.
+     *
+     * <p>Le locataire attendu est un argument, pas une donnee lue dans le code : c'est
+     * ce qui fait qu'un code emis pour un autre etablissement est refuse ici, et non
+     * accepte puis compare plus loin.
      */
-    public Optional<AuthorizationCode> verifyAuthorizationCode(String code) {
+    public Optional<AuthorizationCode> verifyAuthorizationCode(TenantId tenant, String code) {
+        if (tenant == null) {
+            return Optional.empty();
+        }
         return PasetoV4Public
-                .verify(verificationKey(), code, TokenPurpose.AUTHORIZATION_CODE.footer())
-                .flatMap(AuthorizationCode::fromJson);
+                .verify(verificationKey(), code, TokenPurpose.AUTHORIZATION_CODE.footer(tenant))
+                .flatMap(payload -> AuthorizationCode.fromJson(tenant, payload));
     }
 
     // ----------------------------------------------------------------- jetons
 
-    /** Signe un jeton d'acces pour ce sujet et ce role. Pied {@code eg.access.v1}. */
-    public IssuedToken signAccessToken(String subject, String role) throws GeneralSecurityException {
+    /** Signe un jeton d'acces. Pied {@code eg.access.v1:<locataire>}. */
+    public IssuedToken signAccessToken(TenantId tenant, String subject, String role)
+            throws GeneralSecurityException {
         Instant now = Instant.now();
         TokenClaims claims = TokenClaims.issue(ISSUER, ACCESS_AUDIENCE, subject, role,
                 now, accessLifetime);
         String token = PasetoV4Public.sign(signingKey(), claims.toJson(),
-                TokenPurpose.ACCESS.footer());
+                TokenPurpose.ACCESS.footer(tenant));
         return new IssuedToken(token, claims.expiresAt(), accessLifetime.toSeconds());
     }
 
-    /** Signe un jeton de rafraichissement. Pied {@code eg.refresh.v1}. */
-    public IssuedToken signRefreshToken(String subject, String role) throws GeneralSecurityException {
+    /** Signe un jeton de rafraichissement. Pied {@code eg.refresh.v1:<locataire>}. */
+    public IssuedToken signRefreshToken(TenantId tenant, String subject, String role)
+            throws GeneralSecurityException {
         Instant now = Instant.now();
         TokenClaims claims = TokenClaims.issue(ISSUER, REFRESH_AUDIENCE, subject, role,
                 now, REFRESH_LIFETIME);
         String token = PasetoV4Public.sign(signingKey(), claims.toJson(),
-                TokenPurpose.REFRESH.footer());
+                TokenPurpose.REFRESH.footer(tenant));
         return new IssuedToken(token, claims.expiresAt(), REFRESH_LIFETIME.toSeconds());
     }
 
     /**
-     * Verifie un jeton de rafraichissement, destinataire et expiration compris.
+     * Verifie un jeton de rafraichissement pour un etablissement donne, destinataire et
+     * expiration compris.
      *
      * <p>Contrairement au code, ce jeton peut etre presente par un navigateur dont
      * l'horloge derive : la tolerance de {@link TokenClaims#CLOCK_SKEW} s'applique.
      */
-    public Optional<TokenClaims> verifyRefreshToken(String token) {
-        return PasetoV4Public.verify(verificationKey(), token, TokenPurpose.REFRESH.footer())
+    public Optional<TokenClaims> verifyRefreshToken(TenantId tenant, String token) {
+        if (tenant == null) {
+            return Optional.empty();
+        }
+        return PasetoV4Public.verify(verificationKey(), token, TokenPurpose.REFRESH.footer(tenant))
                 .flatMap(TokenClaims::fromJson)
                 .filter(claims -> claims.isAcceptableAt(Instant.now(), ISSUER, REFRESH_AUDIENCE));
     }

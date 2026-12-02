@@ -13,6 +13,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import tn.supcom.examguard.crypto.Pkce;
+import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.domain.TokenClaims;
 import tn.supcom.examguard.iam.auth.TokenIssuer;
 
@@ -47,6 +48,13 @@ import java.util.logging.Logger;
  * <p>Tout echec renvoie le meme {@code invalid_grant}, sans preciser lequel des sept
  * controles a echoue : distinguer "code expire" de "verifieur faux" renseignerait un
  * attaquant sur ce qu'il detient.
+ *
+ * <p><b>L'etablissement vient du client enregistre.</b> {@code client_id} est
+ * obligatoire sur les deux octrois, et chaque client appartient a un seul
+ * etablissement : le locataire attendu est donc connu avant toute verification de
+ * jeton, et sert a construire le pied attendu. Un code emis pour {@code supcom} et
+ * presente avec un {@code client_id} de {@code enit} echoue des le controle 1 -- il
+ * n'est pas lu puis rejete, il n'est pas lu du tout.
  */
 @Path("/oauth")
 @RequestScoped
@@ -96,14 +104,17 @@ public class TokenResource {
         }
         // Le client doit exister, mais son authentification n'est pas requise : un client
         // public n'a pas de secret, et c'est PKCE qui joue ce role.
-        if (clients.findByClientId(clientId).isEmpty()) {
+        Optional<OAuthClient> client = clients.findByClientId(clientId);
+        if (client.isEmpty()) {
             return error(OAuthError.INVALID_CLIENT);
         }
+        TenantId tenant = client.get().tenant();
 
-        // 1 et 2 : pied et signature.
-        Optional<AuthorizationCode> verified = tokens.verifyAuthorizationCode(code);
+        // 1 et 2 : pied -- objectif ET etablissement -- puis signature.
+        Optional<AuthorizationCode> verified = tokens.verifyAuthorizationCode(tenant, code);
         if (verified.isEmpty()) {
-            return refuse("code illisible, mal signe, ou du mauvais type");
+            return refuse("code illisible, mal signe, du mauvais type,"
+                    + " ou emis pour un autre etablissement");
         }
         AuthorizationCode granted = verified.get();
 
@@ -132,7 +143,7 @@ public class TokenResource {
             return refuse("code deja utilise");
         }
 
-        return issue(granted.subject(), granted.role(), "code");
+        return issue(tenant, granted.subject(), granted.role(), "code");
     }
 
     /**
@@ -156,22 +167,25 @@ public class TokenResource {
         if (refreshToken == null || clientId == null) {
             return error(OAuthError.INVALID_REQUEST);
         }
-        if (clients.findByClientId(clientId).isEmpty()) {
+        Optional<OAuthClient> client = clients.findByClientId(clientId);
+        if (client.isEmpty()) {
             return error(OAuthError.INVALID_CLIENT);
         }
-        Optional<TokenClaims> claims = tokens.verifyRefreshToken(refreshToken);
+        TenantId tenant = client.get().tenant();
+        Optional<TokenClaims> claims = tokens.verifyRefreshToken(tenant, refreshToken);
         if (claims.isEmpty()) {
-            return refuse("jeton de rafraichissement invalide, expire, ou du mauvais type");
+            return refuse("jeton de rafraichissement invalide, expire, du mauvais type,"
+                    + " ou emis pour un autre etablissement");
         }
-        return issue(claims.get().subject(), claims.get().role(), "rafraichissement");
+        return issue(tenant, claims.get().subject(), claims.get().role(), "rafraichissement");
     }
 
     /** Emet le couple acces + rafraichissement, au format de la RFC 6749, section 5.1. */
-    private Response issue(String subject, String role, String via) {
+    private Response issue(TenantId tenant, String subject, String role, String via) {
         try {
-            TokenIssuer.IssuedToken access = tokens.signAccessToken(subject, role);
-            TokenIssuer.IssuedToken refresh = tokens.signRefreshToken(subject, role);
-            LOGGER.log(Level.INFO, () -> "Jeton d'acces emis pour " + subject
+            TokenIssuer.IssuedToken access = tokens.signAccessToken(tenant, subject, role);
+            TokenIssuer.IssuedToken refresh = tokens.signRefreshToken(tenant, subject, role);
+            LOGGER.log(Level.INFO, () -> "Jeton d'acces emis pour " + tenant + "/" + subject
                     + " (" + role + ") par " + via);
             return noStore(Response.ok(Json.createObjectBuilder()
                     .add("access_token", access.token())
@@ -183,6 +197,9 @@ public class TokenResource {
                     // ne doit rien en deduire sur ses droits : la decision appartient
                     // a l'API, qui lit le role dans le jeton signe.
                     .add("role", role)
+                    // L'etablissement, pour que la PWA sache quel prefixe employer sur
+                    // l'API : /api/t/<tenant>/... Elle n'en deduit aucun droit.
+                    .add("tenant", tenant.value())
                     .build()));
         } catch (GeneralSecurityException e) {
             LOGGER.log(Level.SEVERE, e, () -> "Emission impossible");

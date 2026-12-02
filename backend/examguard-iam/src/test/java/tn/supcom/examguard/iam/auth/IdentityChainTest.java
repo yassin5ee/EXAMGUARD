@@ -9,6 +9,7 @@ import tn.supcom.examguard.crypto.Ed25519Keys;
 import tn.supcom.examguard.crypto.PasetoV4Public;
 import tn.supcom.examguard.domain.Roles;
 import tn.supcom.examguard.domain.TokenClaims;
+import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.domain.TokenPurpose;
 
 import java.io.IOException;
@@ -34,10 +35,14 @@ class IdentityChainTest {
 
     private static final String PASSWORD = "Tr3m0x-exam-2026!";
 
+    private static final TenantId SUPCOM = TenantId.of("supcom");
+    private static final TenantId ENIT = TenantId.of("enit");
+
     /** Reproduit ce que fait l'outil HashPassword : la ligne d'annuaire. */
-    private static String directoryLine(String username, String role, String password) {
+    private static String directoryLine(TenantId tenant, String username, String role,
+                                        String password) {
         byte[] secret = ClientPasswordHash.decode(ClientPasswordHash.of(password.toCharArray()));
-        return username + " = " + role + " : " + Argon2idHasher.hash(secret);
+        return tenant + "/" + username + " = " + role + " : " + Argon2idHasher.hash(secret);
     }
 
     private static PropertiesUserRepository directory(Path file) {
@@ -55,12 +60,12 @@ class IdentityChainTest {
     @DisplayName("du mot de passe au jeton verifie : le parcours complet")
     void fullChain(@TempDir Path dir) throws Exception {
         Path users = dir.resolve("examguard-users.properties");
-        Files.writeString(users, directoryLine("alice", Roles.ENSEIGNANT, PASSWORD) + "\n",
+        Files.writeString(users, directoryLine(SUPCOM, "alice", Roles.ENSEIGNANT, PASSWORD) + "\n",
                 StandardCharsets.UTF_8);
 
         PropertiesUserRepository repository = directory(users);
         assertEquals(1, repository.size());
-        UserAccount alice = repository.findByUsername("alice").orElseThrow();
+        UserAccount alice = repository.findByUsername(SUPCOM, "alice").orElseThrow();
         assertEquals(Roles.ENSEIGNANT, alice.role());
 
         // 1. Le client calcule SHA3-224 du mot de passe ; le serveur ne voit que cela.
@@ -73,7 +78,7 @@ class IdentityChainTest {
         // 3. L'IAM emet un jeton d'acces pour ce compte.
         KeyPair iamKey = PasetoV4Public.generateKeyPair();
         TokenIssuer issuer = issuerWith(iamKey);
-        TokenIssuer.IssuedToken issued = issuer.signAccessToken(alice.username(), alice.role());
+        TokenIssuer.IssuedToken issued = issuer.signAccessToken(SUPCOM, alice.username(), alice.role());
         assertTrue(issued.token().startsWith("v4.public."));
         assertTrue(issued.expiresAt().isAfter(Instant.now()));
 
@@ -81,7 +86,7 @@ class IdentityChainTest {
         //    pied eg.access.v1 compris.
         TokenClaims claims = PasetoV4Public
                 .verify(PasetoV4Public.decodePublicKey(issuer.publicKeyBase64()),
-                        issued.token(), TokenPurpose.ACCESS.footer())
+                        issued.token(), TokenPurpose.ACCESS.footer(SUPCOM))
                 .flatMap(TokenClaims::fromJson)
                 .orElseThrow();
         assertEquals("alice", claims.subject());
@@ -94,8 +99,8 @@ class IdentityChainTest {
     @DisplayName("un mot de passe voisin ne passe pas la verification")
     void wrongPasswordFails(@TempDir Path dir) throws IOException {
         Path users = dir.resolve("users.properties");
-        Files.writeString(users, directoryLine("bob", Roles.AUDITEUR, PASSWORD) + "\n");
-        UserAccount bob = directory(users).findByUsername("bob").orElseThrow();
+        Files.writeString(users, directoryLine(SUPCOM, "bob", Roles.AUDITEUR, PASSWORD) + "\n");
+        UserAccount bob = directory(users).findByUsername(SUPCOM, "bob").orElseThrow();
 
         byte[] wrong = ClientPasswordHash.decode(
                 ClientPasswordHash.of((PASSWORD + "x").toCharArray()));
@@ -106,12 +111,12 @@ class IdentityChainTest {
     @DisplayName("l'identifiant est insensible a la casse, le role est normalise")
     void lookupIsCaseInsensitive(@TempDir Path dir) throws IOException {
         Path users = dir.resolve("users.properties");
-        Files.writeString(users, directoryLine("Carole", "enseignant", PASSWORD) + "\n");
+        Files.writeString(users, directoryLine(SUPCOM, "Carole", "enseignant", PASSWORD) + "\n");
         PropertiesUserRepository repository = directory(users);
 
-        assertTrue(repository.findByUsername("carole").isPresent());
-        assertTrue(repository.findByUsername("CAROLE").isPresent());
-        assertEquals(Roles.ENSEIGNANT, repository.findByUsername("Carole").orElseThrow().role());
+        assertTrue(repository.findByUsername(SUPCOM, "carole").isPresent());
+        assertTrue(repository.findByUsername(SUPCOM, "CAROLE").isPresent());
+        assertEquals(Roles.ENSEIGNANT, repository.findByUsername(SUPCOM, "Carole").orElseThrow().role());
     }
 
     @Test
@@ -123,8 +128,8 @@ class IdentityChainTest {
         PropertiesUserRepository repository = new PropertiesUserRepository();
         repository.load();
         assertEquals(0, repository.size());
-        assertTrue(repository.findByUsername("alice").isEmpty());
-        assertTrue(repository.findByUsername(null).isEmpty());
+        assertTrue(repository.findByUsername(SUPCOM, "alice").isEmpty());
+        assertTrue(repository.findByUsername(SUPCOM, null).isEmpty());
     }
 
     @Test
@@ -132,17 +137,20 @@ class IdentityChainTest {
     void malformedEntriesAreSkipped(@TempDir Path dir) throws IOException {
         Path users = dir.resolve("users.properties");
         Files.writeString(users, String.join("\n",
-                directoryLine("valide", Roles.AUDITEUR, PASSWORD),
-                "sans-separateur = n-importe-quoi",
-                "role-inconnu = SUPERUTILISATEUR : $argon2id$v=19$m=65536,t=3,p=4$AAAA$AAAA",
-                "empreinte-vide = AUDITEUR : ",
+                directoryLine(SUPCOM, "valide", Roles.AUDITEUR, PASSWORD),
+                "supcom/sans-separateur = n-importe-quoi",
+                "supcom/role-inconnu = SUPERUTILISATEUR : $argon2id$v=19$m=65536,t=3,p=4$AAAA$AAAA",
+                "sans-locataire = AUDITEUR : $argon2id$v=19$m=65536,t=3,p=4$AAAA$AAAA",
+                "LOCATAIRE_INVALIDE/x = AUDITEUR : $argon2id$v=19$m=65536,t=3,p=4$AAAA$AAAA",
+                "supcom/empreinte-vide = AUDITEUR : ",
                 "") + "\n");
 
         PropertiesUserRepository repository = directory(users);
         assertEquals(1, repository.size());
-        assertTrue(repository.findByUsername("valide").isPresent());
-        for (String rejected : new String[]{"sans-separateur", "role-inconnu", "empreinte-vide"}) {
-            assertTrue(repository.findByUsername(rejected).isEmpty(), "retenu a tort : " + rejected);
+        assertTrue(repository.findByUsername(SUPCOM, "valide").isPresent());
+        for (String rejected : new String[]{"sans-separateur", "role-inconnu",
+                "empreinte-vide", "sans-locataire", "x"}) {
+            assertTrue(repository.findByUsername(SUPCOM, rejected).isEmpty(), "retenu a tort : " + rejected);
         }
     }
 
@@ -180,7 +188,7 @@ class IdentityChainTest {
     @Test
     @DisplayName("un compte desactive existe mais ne se connecte pas")
     void disabledAccountCannotLogIn() {
-        UserAccount disabled = new UserAccount("dave",
+        UserAccount disabled = new UserAccount(SUPCOM, "dave",
                 Argon2idHasher.hash("x".getBytes(StandardCharsets.UTF_8)),
                 Roles.ADMINISTRATEUR, false);
         assertFalse(disabled.enabled());
@@ -191,9 +199,9 @@ class IdentityChainTest {
     void unknownRoleIsRejected() {
         String hash = Argon2idHasher.hash("x".getBytes(StandardCharsets.UTF_8));
         assertThrows(IllegalArgumentException.class,
-                () -> new UserAccount("eve", hash, "SUPERUTILISATEUR", true));
+                () -> new UserAccount(SUPCOM, "eve", hash, "SUPERUTILISATEUR", true));
         assertThrows(IllegalArgumentException.class,
-                () -> new UserAccount("", hash, Roles.AUDITEUR, true));
+                () -> new UserAccount(SUPCOM, "", hash, Roles.AUDITEUR, true));
     }
 
     private static TokenIssuer issuerWith(KeyPair keyPair) {

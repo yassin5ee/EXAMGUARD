@@ -1,27 +1,33 @@
 package tn.supcom.examguard.iam.auth;
 
+import tn.supcom.examguard.domain.TenantId;
+
 import java.util.Optional;
 
 /**
  * Acces en lecture a l'annuaire des comptes.
  *
- * <p>Cette interface est la couture par laquelle le stockage sera remplace. L'etape
- * suivante -- une table PostgreSQL derriere JPA -- est une seconde implementation de ce
- * seul contrat : {@link tn.supcom.examguard.iam.oauth.AuthorizeResource} et {@link TokenIssuer}
- * n'ont alors rien a changer.
- * C'est pour cela que l'interface existe des maintenant, alors qu'elle n'a qu'une
- * implementation.
+ * <p>Couture de remplacement : une implementation JPA sur PostgreSQL se substitue a
+ * {@link PropertiesUserRepository} sans que
+ * {@link tn.supcom.examguard.iam.oauth.AuthorizeResource} et {@link TokenIssuer}
+ * n'aient rien a changer. C'est pour cela que l'interface existe des maintenant, alors
+ * qu'elle n'a qu'une seule implementation.
  *
- * <p>Aucune methode d'ecriture : l'IAM authentifie, il ne cree pas de comptes. La
- * gestion des comptes releve du role {@code ADMINISTRATEUR} et d'une autre surface.
+ * <p><b>La recherche prend le locataire, et il n'existe aucune variante sans lui.</b>
+ * Un meme identifiant -- {@code alice} -- peut designer deux personnes differentes dans
+ * deux etablissements. Une surcharge {@code findByUsername(String)} serait le raccourci
+ * par lequel une authentification finirait par aboutir sur le compte d'un autre
+ * etablissement ; ne pas l'offrir est le plus simple moyen qu'elle ne soit pas appelee.
  */
 public interface UserRepository {
 
     /**
-     * @return le compte portant cet identifiant, ou vide s'il n'existe pas
+     * @param tenant   l'etablissement dans lequel chercher, jamais {@code null}
+     * @param username l'identifiant de connexion
+     * @return le compte, ou vide s'il n'existe pas <b>dans cet etablissement</b>
      */
-    Optional<UserAccount> findByUsername(String username);
+    Optional<UserAccount> findByUsername(TenantId tenant, String username);
 
-    /** @return le nombre de comptes connus. Sert a journaliser l'etat au demarrage. */
+    /** @return le nombre de comptes connus, tous etablissements confondus. Journalise au demarrage. */
     int size();
 }

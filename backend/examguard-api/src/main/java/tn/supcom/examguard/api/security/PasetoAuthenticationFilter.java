@@ -2,6 +2,7 @@ package tn.supcom.examguard.api.security;
 
 import jakarta.annotation.Priority;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.Context;
 import jakarta.json.Json;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -9,7 +10,9 @@ import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import jakarta.ws.rs.ext.Provider;
+import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.domain.TokenClaims;
 
 import java.util.Optional;
@@ -38,6 +41,9 @@ public class PasetoAuthenticationFilter implements ContainerRequestFilter {
     @Inject
     TokenVerifier verifier;
 
+    @Context
+    UriInfo uriInfo;
+
     @Override
     public void filter(ContainerRequestContext request) {
         String header = request.getHeaderString(HttpHeaders.AUTHORIZATION);
@@ -51,7 +57,18 @@ public class PasetoAuthenticationFilter implements ContainerRequestFilter {
             return;
         }
 
-        Optional<TokenClaims> claims = verifier.verify(header.substring(BEARER.length()).trim());
+        // L'etablissement declare par le chemin sert a construire le pied attendu. Sur
+        // une route non cloisonnee (/api/health) il n'y en a pas : un jeton presente la
+        // est refuse, parce qu'aucun pied ne peut etre attendu -- et une telle route est
+        // @PermitAll, donc n'en demande pas.
+        Optional<TenantId> tenant = RequestTenant.of(uriInfo);
+        if (tenant.isEmpty()) {
+            abort(request);
+            return;
+        }
+
+        Optional<TokenClaims> claims =
+                verifier.verify(tenant.get(), header.substring(BEARER.length()).trim());
         if (claims.isEmpty()) {
             abort(request);
             return;
@@ -64,7 +81,8 @@ public class PasetoAuthenticationFilter implements ContainerRequestFilter {
      * Refus uniforme.
      *
      * <p>Aucun indice sur la cause : signature invalide, jeton expire, destinataire
-     * different, cle absente cote serveur -- une seule reponse. Distinguer ces cas
+     * different, etablissement different, cle absente cote serveur -- une seule
+     * reponse. Distinguer ces cas
      * renseignerait un attaquant sur l'etat du systeme (ES-ERR-01).
      */
     private static void abort(ContainerRequestContext request) {

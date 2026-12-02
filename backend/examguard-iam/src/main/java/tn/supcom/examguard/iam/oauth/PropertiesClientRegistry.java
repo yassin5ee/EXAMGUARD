@@ -2,6 +2,7 @@ package tn.supcom.examguard.iam.oauth;
 
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
+import tn.supcom.examguard.domain.TenantId;
 
 import java.io.IOException;
 import java.io.Reader;
@@ -22,10 +23,15 @@ import java.util.logging.Logger;
  * Registre de clients lu dans un fichier de proprietes exterieur au depot.
  *
  * <pre>
- *   &lt;client_id&gt; = &lt;redirect_uri&gt; [ &lt;redirect_uri&gt; ... ]
- *   frontoffice = https://examguard.tr3m0x.me/callback https://examguard.local:8443/callback
- *   admin       = https://admin.examguard.tr3m0x.me/callback
+ *   &lt;client_id&gt; = &lt;locataire&gt; &lt;redirect_uri&gt; [ &lt;redirect_uri&gt; ... ]
+ *   frontoffice-supcom = supcom https://examguard.tr3m0x.me/callback
+ *   admin-supcom       = supcom https://admin.examguard.tr3m0x.me/callback
+ *   frontoffice-enit   = enit   https://enit.examguard.tr3m0x.me/callback
  * </pre>
+ *
+ * <p>Le locataire est le <b>premier</b> champ, et il est obligatoire : c'est lui qui
+ * determine l'etablissement de toute la transaction OAuth. Une entree sans locataire est
+ * refusee plutot que rattachee a un etablissement par defaut.
  *
  * <p>Chemin donne par {@code examguard.iam.clients}. Comme pour l'annuaire des
  * comptes : <b>aucune valeur par defaut, aucun client en dur.</b> Sans configuration le
@@ -83,13 +89,25 @@ public class PropertiesClientRegistry implements ClientRegistry {
             LOGGER.log(Level.WARNING, () -> "Client ignore (format) : " + clientId);
             return Optional.empty();
         }
-        Set<String> uris = new LinkedHashSet<>(Arrays.asList(value.trim().split("\\s+")));
+        String[] fields = value.trim().split("\\s+");
+        if (fields.length < 2) {
+            LOGGER.log(Level.WARNING, () -> "Client ignore"
+                    + " (attendu <locataire> <redirect_uri> ...) : " + clientId);
+            return Optional.empty();
+        }
+        Optional<TenantId> tenant = TenantId.parse(fields[0]);
+        if (tenant.isEmpty()) {
+            LOGGER.log(Level.WARNING, () -> "Client ignore (locataire invalide) : " + clientId);
+            return Optional.empty();
+        }
+        Set<String> uris = new LinkedHashSet<>(
+                Arrays.asList(fields).subList(1, fields.length));
         uris.removeIf(uri -> !isAcceptableRedirectUri(uri));
         if (uris.isEmpty()) {
             LOGGER.log(Level.WARNING, () -> "Client ignore (aucune redirect_uri valide) : " + clientId);
             return Optional.empty();
         }
-        return Optional.of(new OAuthClient(id, uris));
+        return Optional.of(new OAuthClient(tenant.get(), id, uris));
     }
 
     /**

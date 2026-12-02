@@ -6,7 +6,9 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tn.supcom.examguard.domain.TenantId;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -18,50 +20,54 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ExamCopyStoreTest {
+
+    private static final TenantId SUPCOM = TenantId.of("supcom");
+    private static final TenantId ENIT = TenantId.of("enit");
+
     @Test
     void issuedPdfVerifiesAndOneChangedByteDoesNot() throws Exception {
         ExamCopyStore store = new ExamCopyStore();
         byte[] exam = samplePdf();
-        UUID id = store.issue("amal", exam).orElseThrow();
+        UUID id = store.issue(SUPCOM, "amal", exam).orElseThrow();
 
-        byte[] downloaded = store.download(id, "amal").orElseThrow();
-        assertEquals(ExamCopyStore.Verdict.VALID, store.verify(id, downloaded).orElseThrow());
-        assertEquals(ExamCopyStore.Verdict.HASH_MISMATCH, store.verify(id, exam).orElseThrow());
+        byte[] downloaded = store.download(SUPCOM, id, "amal").orElseThrow();
+        assertEquals(ExamCopyStore.Verdict.VALID, store.verify(SUPCOM, id, downloaded).orElseThrow());
+        assertEquals(ExamCopyStore.Verdict.HASH_MISMATCH, store.verify(SUPCOM, id, exam).orElseThrow());
 
         byte[] changed = downloaded.clone();
         changed[changed.length - 1] ^= 1;
-        assertEquals(ExamCopyStore.Verdict.HASH_MISMATCH, store.verify(id, changed).orElseThrow());
+        assertEquals(ExamCopyStore.Verdict.HASH_MISMATCH, store.verify(SUPCOM, id, changed).orElseThrow());
     }
 
     @Test
     void downloadRequiresTheAssignedRecipientAndAnExistingId() throws Exception {
         ExamCopyStore store = new ExamCopyStore();
-        UUID id = store.issue("amal", samplePdf()).orElseThrow();
+        UUID id = store.issue(SUPCOM, "amal", samplePdf()).orElseThrow();
 
-        assertTrue(store.download(id, "sami").isEmpty());
-        assertTrue(store.download(UUID.randomUUID(), "amal").isEmpty());
+        assertTrue(store.download(SUPCOM, id, "sami").isEmpty());
+        assertTrue(store.download(SUPCOM, UUID.randomUUID(), "amal").isEmpty());
     }
 
     @Test
     void identifiesTwoDistributionsWithoutProvidingACopyId() throws Exception {
         ExamCopyStore store = new ExamCopyStore();
         byte[] exam = samplePdf();
-        UUID amal = store.issue("amal", exam).orElseThrow();
-        UUID sami = store.issue("sami", exam).orElseThrow();
-        byte[] amalPdf = store.download(amal, "amal").orElseThrow();
-        byte[] samiPdf = store.download(sami, "sami").orElseThrow();
+        UUID amal = store.issue(SUPCOM, "amal", exam).orElseThrow();
+        UUID sami = store.issue(SUPCOM, "sami", exam).orElseThrow();
+        byte[] amalPdf = store.download(SUPCOM, amal, "amal").orElseThrow();
+        byte[] samiPdf = store.download(SUPCOM, sami, "sami").orElseThrow();
 
         assertFalse(Arrays.equals(amalPdf, samiPdf));
         assertEquals(new ExamCopyStore.Identification(amal, ExamCopyStore.Evidence.EXACT_MATCH),
-                store.identify(amalPdf).orElseThrow());
+                store.identify(SUPCOM, amalPdf).orElseThrow());
         assertEquals(new ExamCopyStore.Identification(sami, ExamCopyStore.Evidence.EXACT_MATCH),
-                store.identify(samiPdf).orElseThrow());
+                store.identify(SUPCOM, samiPdf).orElseThrow());
         assertEquals(new ExamCopyStore.Identification(amal, ExamCopyStore.Evidence.FINGERPRINT_HINT),
-                store.identify(resave(amalPdf)).orElseThrow());
+                store.identify(SUPCOM, resave(amalPdf)).orElseThrow());
         assertEquals(new ExamCopyStore.Identification(sami, ExamCopyStore.Evidence.FINGERPRINT_HINT),
-                store.identify(resave(samiPdf)).orElseThrow());
-        assertTrue(store.identify(exam).isEmpty());
-        assertTrue(store.identify(new byte[]{0}).isEmpty());
+                store.identify(SUPCOM, resave(samiPdf)).orElseThrow());
+        assertTrue(store.identify(SUPCOM, exam).isEmpty());
+        assertTrue(store.identify(SUPCOM, new byte[]{0}).isEmpty());
     }
 
     private static byte[] samplePdf() throws IOException {
@@ -94,5 +100,64 @@ class ExamCopyStoreTest {
             document.save(output);
             return output.toByteArray();
         }
+    }
+
+    @Test
+    @DisplayName("un etablissement ne peut ni verifier ni identifier l'exemplaire d'un autre")
+    void copiesAreIsolatedBetweenTenants() throws Exception {
+        // Le trou que le cloisonnement ferme. Avant, verify ne recevait aucune identite
+        // et identify parcourait tout le magasin : un auditeur pouvait soumettre un
+        // document fuite et apprendre qu'il appartenait a l'exemplaire d'un autre
+        // etablissement. Pour une plateforme de tracage de fuites, c'etait la fuite.
+        ExamCopyStore store = new ExamCopyStore();
+        byte[] exam = samplePdf();
+        UUID supcomCopy = store.issue(SUPCOM, "amal", exam).orElseThrow();
+        byte[] supcomPdf = store.download(SUPCOM, supcomCopy, "amal").orElseThrow();
+
+        // Chez lui, tout fonctionne.
+        assertEquals(ExamCopyStore.Verdict.VALID,
+                store.verify(SUPCOM, supcomCopy, supcomPdf).orElseThrow());
+        assertEquals(new ExamCopyStore.Identification(supcomCopy, ExamCopyStore.Evidence.EXACT_MATCH),
+                store.identify(SUPCOM, supcomPdf).orElseThrow());
+
+        // Depuis l'autre etablissement, l'exemplaire n'existe pas -- et la reponse ne
+        // distingue pas "pas chez vous" de "inexistant".
+        assertTrue(store.verify(ENIT, supcomCopy, supcomPdf).isEmpty(),
+                "FUITE : enit verifie un exemplaire de supcom");
+        assertTrue(store.download(ENIT, supcomCopy, "amal").isEmpty(),
+                "FUITE : enit telecharge un exemplaire de supcom");
+        assertTrue(store.identify(ENIT, supcomPdf).isEmpty(),
+                "FUITE : enit identifie un document de supcom");
+
+        // Y compris apres re-enregistrement du PDF, le chemin par empreinte
+        // geometrique, qui est celui qui parcourait tout le magasin.
+        assertTrue(store.identify(ENIT, resave(supcomPdf)).isEmpty(),
+                "FUITE : la recherche par empreinte traverse les etablissements");
+    }
+
+    @Test
+    @DisplayName("le meme sujet distribue par deux etablissements donne des exemplaires distincts")
+    void theSameSourceExamIsNotSharedBetweenTenants() throws Exception {
+        // Deux etablissements qui font passer le meme sujet ne doivent pas se retrouver
+        // a partager un exemplaire source, ni les preuves associees.
+        ExamCopyStore store = new ExamCopyStore();
+        byte[] exam = samplePdf();
+        UUID atSupcom = store.issue(SUPCOM, "amal", exam).orElseThrow();
+        UUID atEnit = store.issue(ENIT, "amal", exam).orElseThrow();
+
+        assertFalse(atSupcom.equals(atEnit));
+        byte[] supcomPdf = store.download(SUPCOM, atSupcom, "amal").orElseThrow();
+        byte[] enitPdf = store.download(ENIT, atEnit, "amal").orElseThrow();
+
+        // Cles de marquage derivees par etablissement : les deux exemplaires portent des
+        // codes differents, donc les documents different octet pour octet.
+        assertFalse(Arrays.equals(supcomPdf, enitPdf),
+                "deux etablissements ne doivent pas produire le meme exemplaire marque");
+
+        // Et chacun n'identifie que le sien.
+        assertEquals(atSupcom, store.identify(SUPCOM, supcomPdf).orElseThrow().copyId());
+        assertEquals(atEnit, store.identify(ENIT, enitPdf).orElseThrow().copyId());
+        assertTrue(store.identify(SUPCOM, enitPdf).isEmpty());
+        assertTrue(store.identify(ENIT, supcomPdf).isEmpty());
     }
 }
