@@ -23,6 +23,7 @@ import jakarta.ws.rs.core.UriInfo;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import tn.supcom.examguard.domain.Roles;
+import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.marking.fingerprint.PdfFingerprint;
 
 import java.io.IOException;
@@ -31,7 +32,7 @@ import java.net.URI;
 import java.security.GeneralSecurityException;
 import java.util.UUID;
 
-@Path("/exam-copies")
+@Path("/t/{tenant}/exam-copies")
 @Produces(MediaType.APPLICATION_JSON)
 @RequestScoped
 public class ExamCopyResource {
@@ -44,9 +45,12 @@ public class ExamCopyResource {
     @POST
     @Consumes(PDF)
     @RolesAllowed(Roles.ENSEIGNANT)
-    public Response issue(@QueryParam("recipientId") String recipientId, InputStream body, @Context UriInfo uri)
+    public Response issue(@PathParam("tenant") String tenant,
+                          @QueryParam("recipientId") String recipientId,
+                          InputStream body, @Context UriInfo uri)
             throws GeneralSecurityException {
         requireDemoEnabled();
+        TenantId scope = requireTenant(tenant);
         if (recipientId == null || !recipientId.matches("[A-Za-z0-9_.@-]{1,128}")) {
             throw new BadRequestException("Identifiant destinataire invalide");
         }
@@ -54,7 +58,7 @@ public class ExamCopyResource {
         validateSource(pdf);
         UUID copyId;
         try {
-            copyId = store.issue(recipientId, pdf)
+            copyId = store.issue(scope, recipientId, pdf)
                     .orElseThrow(() -> new WebApplicationException("Stockage de demonstration plein", 503));
         } catch (PdfFingerprint.PdfNotMarkableException e) {
             return noStore(Response.status(422).entity(Json.createObjectBuilder()
@@ -72,10 +76,13 @@ public class ExamCopyResource {
     @Path("/{copyId}/download")
     @Produces(PDF)
     @RolesAllowed(Roles.RESPONSABLE_EXAMEN)
-    public Response download(@PathParam("copyId") String copyId, @Context SecurityContext security)
+    public Response download(@PathParam("tenant") String tenant,
+                             @PathParam("copyId") String copyId,
+                             @Context SecurityContext security)
             throws GeneralSecurityException {
         requireDemoEnabled();
-        byte[] pdf = store.download(parseId(copyId), security.getUserPrincipal().getName())
+        TenantId scope = requireTenant(tenant);
+        byte[] pdf = store.download(scope, parseId(copyId), security.getUserPrincipal().getName())
                 .orElseThrow(NotFoundException::new);
         return noStore(Response.ok(pdf).header("Content-Disposition", "attachment; filename=\"exam-copy.pdf\""));
     }
@@ -84,10 +91,14 @@ public class ExamCopyResource {
     @Path("/verify")
     @Consumes(PDF)
     @RolesAllowed(Roles.AUDITEUR)
-    public Response verify(@QueryParam("copyId") String copyId, InputStream body) throws GeneralSecurityException {
+    public Response verify(@PathParam("tenant") String tenant,
+                           @QueryParam("copyId") String copyId,
+                           InputStream body) throws GeneralSecurityException {
         requireDemoEnabled();
+        TenantId scope = requireTenant(tenant);
         UUID id = parseId(copyId);
-        ExamCopyStore.Verdict verdict = store.verify(id, readPdfBody(body)).orElseThrow(NotFoundException::new);
+        ExamCopyStore.Verdict verdict = store.verify(scope, id, readPdfBody(body))
+                .orElseThrow(NotFoundException::new);
         return noStore(Response.ok(Json.createObjectBuilder().add("verdict", verdict.name()).build()));
     }
 
@@ -95,13 +106,30 @@ public class ExamCopyResource {
     @Path("/identify")
     @Consumes(PDF)
     @RolesAllowed(Roles.AUDITEUR)
-    public Response identify(InputStream body) throws GeneralSecurityException {
+    public Response identify(@PathParam("tenant") String tenant, InputStream body)
+            throws GeneralSecurityException {
         requireDemoEnabled();
+        TenantId scope = requireTenant(tenant);
         JsonObjectBuilder result = Json.createObjectBuilder();
-        store.identify(readPdfBody(body)).ifPresentOrElse(
+        store.identify(scope, readPdfBody(body)).ifPresentOrElse(
                 match -> result.add("verdict", match.evidence().name()).add("copyId", match.copyId().toString()),
                 () -> result.add("verdict", "INDETERMINATE"));
         return noStore(Response.ok(result.build()));
+    }
+
+    /**
+     * Convertit le segment de chemin en {@link TenantId}.
+     *
+     * <p>Un segment mal forme donne un 404, et non un 400 : une route dont
+     * l'etablissement n'existe pas est une route qui n'existe pas. C'est aussi la
+     * reponse que donne deja le filtre d'authentification, donc les deux concordent.
+     *
+     * <p>Ce controle est redondant avec celui du filtre -- un appelant authentifie a
+     * forcement franchi {@code RequestTenant} -- et c'est voulu : la ressource ne
+     * suppose pas qu'un filtre l'a precedee.
+     */
+    private static TenantId requireTenant(String tenant) {
+        return TenantId.parse(tenant).orElseThrow(NotFoundException::new);
     }
 
     private static void requireDemoEnabled() {

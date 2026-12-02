@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+
+  <!--
+    Les routes du serveur d'autorisation sont @PermitAll par necessite : on ne peut pas
+    exiger un jeton pour en obtenir un. Il n'y a donc aucune contrainte d'autorisation a
+    declarer ici -- mais le transport chiffre, lui, est impose sans exception.
+
+    C'est d'autant plus imperatif sur cette application que /oauth/authorize recoit le
+    mot de passe de l'utilisateur et renvoie un code d'autorisation, et que
+    /oauth/token echange ce code contre un jeton d'acces et un jeton de
+    rafraichissement. Chacune de ces valeurs suffit a usurper un compte si elle
+    circule en clair.
+  -->
+  <security-constraint>
+    <web-resource-collection>
+      <web-resource-name>Toutes les routes de l'IAM</web-resource-name>
+      <url-pattern>/*</url-pattern>
+    </web-resource-collection>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+</web-app>
