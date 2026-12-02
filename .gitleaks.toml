@@ -1,0 +1,43 @@
+# Configuration gitleaks du projet.
+#
+# ES-CRY-03 exige un balayage de secrets sur l'integralite de l'historique git.
+# Ce fichier ETEND le jeu de regles par defaut, il ne le remplace pas : toutes les
+# regles amont restent actives.
+#
+# Une seule exception est declaree, et elle est volontairement etroite.
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = """
+Vecteur d'essai negatif : un JWT « alg:none » revendiquant le role AUDITEUR,
+present dans l'historique de TokenVerifierTest.
+
+Ce n'est pas un identifiant. La chaine se decode en
+
+    {"alg":"none"} . {"role":"AUDITEUR"} . <signature vide>
+
+c'est-a-dire la charge utile d'attaque elle-meme : un jeton non signe dont
+l'en-tete declare qu'aucun algorithme n'est employe. Elle figure dans le depot
+pour prouver que l'API la REFUSE. C'est l'attaque historique contre JWT dont
+v4.public protege en fixant l'algorithme dans la version du jeton, et le test qui
+l'emploie est la pour l'etablir.
+
+La regle « jwt » de gitleaks signale toute chaine de la forme eyJ...eyJ..., sans
+pouvoir distinguer un jeton derobe d'un jeton forge pour etre rejete. Le
+signalement est donc correct dans son principe et faux dans ce cas precis.
+
+Le source ne contient plus cette chaine : le test construit desormais le jeton a
+partir de ses parties lisibles. L'exception ne subsiste que pour les commits
+anterieurs, que le balayage parcourt avec --log-opts="--all --full-history". La
+supprimer exigerait de reecrire a nouveau un historique deja publie.
+
+Portee : la valeur exacte, et rien d'autre. Volontairement declaree par
+« regexes » plutot que par « paths » : un chemin autorise rendrait muet tout
+secret futur ajoute dans ce fichier, alors qu'ici n'importe quel AUTRE jeton,
+dans ce fichier comme ailleurs, continue de faire echouer la CI.
+"""
+regexes = [
+  '''eyJhbGciOiJub25lIn0\.eyJyb2xlIjoiQVVESVRFVVIifQ\.''',
+]

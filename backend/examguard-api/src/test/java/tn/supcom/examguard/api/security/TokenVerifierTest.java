@@ -9,7 +9,9 @@ import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.domain.TokenClaims;
 import tn.supcom.examguard.domain.TokenPurpose;
 
+import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
+import java.util.Base64;
 import java.time.Duration;
 import java.time.Instant;
 
@@ -128,9 +130,36 @@ class TokenVerifierTest {
     @DisplayName("entrees degenerees : refus sans exception")
     void rejectsMalformedInput() {
         for (String candidate : new String[]{null, "", "Bearer", "v4.public.", "v4.local.AAAA",
-                "eyJhbGciOiJub25lIn0.eyJyb2xlIjoiQVVESVRFVVIifQ."}) {
+                algNoneJwt(Roles.AUDITEUR)}) {
             assertTrue(verifier.verify(SUPCOM, candidate).isEmpty(), "accepte a tort : " + candidate);
         }
+    }
+
+    /**
+     * Forge un JWT {@code alg:none} revendiquant un role.
+     *
+     * <p>Pourquoi un JWT dans les tests d'un systeme qui n'en emet pas : c'est
+     * precisement l'attaque dont PASETO protege. Un JWT porte son algorithme dans son
+     * en-tete, donc un attaquant peut le remplacer par {@code none}, retirer la
+     * signature, et presenter une charge utile de son choix. Les bibliotheques qui
+     * honoraient cet en-tete acceptaient ces jetons.
+     *
+     * <p>{@code v4.public} fixe l'algorithme dans la version du jeton : il n'y a pas de
+     * champ a negocier. Ce test verifie que l'API ne se laisse pas pour autant tenter
+     * par un jeton d'une autre famille -- elle le refuse comme n'importe quelle entree
+     * mal formee, sans exception et sans message distinctif.
+     *
+     * <p>Construit a partir de ses parties lisibles plutot qu'ecrit en base64 : on voit
+     * ce que le jeton revendique, et aucune chaine ressemblant a un jeton ne figure
+     * dans le source -- ce que les analyseurs de secrets signalent, a juste titre, quand
+     * ils en trouvent une.
+     */
+    private static String algNoneJwt(String role) {
+        Base64.Encoder base64 = Base64.getUrlEncoder().withoutPadding();
+        return base64.encodeToString("{\"alg\":\"none\"}".getBytes(StandardCharsets.UTF_8))
+                + '.' + base64.encodeToString(
+                        ("{\"role\":\"" + role + "\"}").getBytes(StandardCharsets.UTF_8))
+                + '.';
     }
 
     @Test
