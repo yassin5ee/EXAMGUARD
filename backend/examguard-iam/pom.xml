@@ -36,5 +36,10 @@
       <groupId>tn.supcom.examguard</groupId>
       <artifactId>examguard-crypto</artifactId>
     </dependency>
+    <dependency>
+      <groupId>org.eclipse.parsson</groupId>
+      <artifactId>parsson</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 </project>

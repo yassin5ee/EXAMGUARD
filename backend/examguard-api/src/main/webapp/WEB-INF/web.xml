@@ -1,27 +1,40 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
-  <context-param>
-    <param-name>resteasy.role.based.security</param-name>
-    <param-value>true</param-value>
-  </context-param>
+
+  <!--
+    L'authentification et l'autorisation sont assurees par deux filtres Jakarta REST :
+    PasetoAuthenticationFilter (priorite AUTHENTICATION) etablit l'identite depuis le
+    jeton PASETO v4.public, RolesAllowedFilter (priorite AUTHORIZATION) applique
+    @RolesAllowed / @DenyAll / @PermitAll.
+
+    Il n'y a donc volontairement ni <login-config>, ni <auth-constraint>, ni
+    resteasy.role.based.security :
+
+      - BASIC exigerait un domaine de securite cote serveur et un envoi des
+        identifiants a chaque requete, ce que le jeton remplace ;
+      - un <auth-constraint> bloquerait les requetes porteuses d'un jeton avant qu'un
+        filtre ne puisse le lire, le conteneur ne connaissant pas ce jeton ;
+      - deleguer au conteneur l'application des annotations ferait dependre le controle
+        d'acces d'un parametre de deploiement, qui n'echoue pas bruyamment s'il manque.
+
+    Ce qui RESTE au conteneur est ce que lui seul peut faire : imposer le transport
+    chiffre, avant tout traitement applicatif.
+  -->
   <security-constraint>
     <web-resource-collection>
-      <web-resource-name>Demonstration des exemplaires</web-resource-name>
-      <url-pattern>/api/exam-copies</url-pattern>
-      <url-pattern>/api/exam-copies/*</url-pattern>
+      <web-resource-name>Toutes les routes de l'API</web-resource-name>
+      <url-pattern>/*</url-pattern>
     </web-resource-collection>
-    <auth-constraint>
-      <role-name>ENSEIGNANT</role-name>
-      <role-name>RESPONSABLE_EXAMEN</role-name>
-      <role-name>AUDITEUR</role-name>
-    </auth-constraint>
+    <!--
+      Aucun <auth-constraint> : l'acces n'est pas restreint ici, il l'est par les
+      filtres. Une contrainte sans auth-constraint n'exige que le transport.
+    -->
     <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
   </security-constraint>
-  <login-config>
-    <auth-method>BASIC</auth-method>
-    <realm-name>ExamGuard development</realm-name>
-  </login-config>
+
+  <!-- Declares pour que isUserInRole soit defini pour ces quatre valeurs. -->
   <security-role><role-name>ENSEIGNANT</role-name></security-role>
   <security-role><role-name>RESPONSABLE_EXAMEN</role-name></security-role>
   <security-role><role-name>AUDITEUR</role-name></security-role>
+  <security-role><role-name>ADMINISTRATEUR</role-name></security-role>
 </web-app>
