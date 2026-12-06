@@ -8,6 +8,7 @@ import jakarta.json.JsonObjectBuilder;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HEAD;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -20,16 +21,15 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.SecurityContext;
 import jakarta.ws.rs.core.UriInfo;
-import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.pdmodel.PDDocument;
+import tn.supcom.examguard.api.distribution.ExamDistributionService;
 import tn.supcom.examguard.domain.Roles;
 import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.marking.fingerprint.PdfFingerprint;
 
-import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.security.GeneralSecurityException;
+import java.util.Optional;
 import java.util.UUID;
 
 @Path("/t/{tenant}/exam-copies")
@@ -37,10 +37,12 @@ import java.util.UUID;
 @RequestScoped
 public class ExamCopyResource {
     private static final String PDF = "application/pdf";
-    private static final int MAX_PAGES = 50;
 
     @Inject
     ExamCopyStore store;
+
+    @Inject
+    ExamDistributionService distribution;
 
     @POST
     @Consumes(PDF)
@@ -54,8 +56,8 @@ public class ExamCopyResource {
         if (recipientId == null || !recipientId.matches("[A-Za-z0-9_.@-]{1,128}")) {
             throw new BadRequestException("Identifiant destinataire invalide");
         }
-        byte[] pdf = readPdfBody(body);
-        validateSource(pdf);
+        byte[] pdf = ExamPdfInput.read(body);
+        ExamPdfInput.validateSource(pdf);
         UUID copyId;
         try {
             copyId = store.issue(scope, recipientId, pdf)
@@ -80,11 +82,31 @@ public class ExamCopyResource {
                              @PathParam("copyId") String copyId,
                              @Context SecurityContext security)
             throws GeneralSecurityException {
-        requireDemoEnabled();
         TenantId scope = requireTenant(tenant);
-        byte[] pdf = store.download(scope, parseId(copyId), security.getUserPrincipal().getName())
+        UUID id = parseId(copyId);
+        String recipient = security.getUserPrincipal().getName();
+        if (distribution.isConfigured()) {
+            var download = distribution.download(scope, id, recipient);
+            return noStore(attachment(download.pdf()).header("X-ExamGuard-Receipt-Id", download.receiptId()));
+        }
+        requireDemoEnabled();
+        byte[] pdf = store.download(scope, id, recipient)
                 .orElseThrow(NotFoundException::new);
-        return noStore(Response.ok(pdf).header("Content-Disposition", "attachment; filename=\"exam-copy.pdf\""));
+        return noStore(attachment(pdf));
+    }
+
+    @HEAD
+    @Path("/{copyId}/download")
+    @Produces(PDF)
+    @RolesAllowed(Roles.RESPONSABLE_EXAMEN)
+    public Response headDownload(@PathParam("tenant") String tenant,
+                                 @PathParam("copyId") String copyId,
+                                 @Context SecurityContext security) throws GeneralSecurityException {
+        // JAX-RS would otherwise route HEAD through GET and consume a download.
+        if (distribution.isConfigured()) {
+            return noStore(Response.status(405).allow("GET"));
+        }
+        return download(tenant, copyId, security);
     }
 
     @POST
@@ -93,12 +115,16 @@ public class ExamCopyResource {
     @RolesAllowed(Roles.AUDITEUR)
     public Response verify(@PathParam("tenant") String tenant,
                            @QueryParam("copyId") String copyId,
-                           InputStream body) throws GeneralSecurityException {
-        requireDemoEnabled();
+                           InputStream body, @Context SecurityContext security) throws GeneralSecurityException {
         TenantId scope = requireTenant(tenant);
         UUID id = parseId(copyId);
-        ExamCopyStore.Verdict verdict = store.verify(scope, id, readPdfBody(body))
-                .orElseThrow(NotFoundException::new);
+        ExamCopyStore.Verdict verdict;
+        if (distribution.isConfigured()) {
+            verdict = distribution.verify(scope, id, security.getUserPrincipal().getName(), ExamPdfInput.read(body));
+        } else {
+            requireDemoEnabled();
+            verdict = store.verify(scope, id, ExamPdfInput.read(body)).orElseThrow(NotFoundException::new);
+        }
         return noStore(Response.ok(Json.createObjectBuilder().add("verdict", verdict.name()).build()));
     }
 
@@ -106,15 +132,23 @@ public class ExamCopyResource {
     @Path("/identify")
     @Consumes(PDF)
     @RolesAllowed(Roles.AUDITEUR)
-    public Response identify(@PathParam("tenant") String tenant, InputStream body)
+    public Response identify(@PathParam("tenant") String tenant, InputStream body, @Context SecurityContext security)
             throws GeneralSecurityException {
-        requireDemoEnabled();
         TenantId scope = requireTenant(tenant);
+        var match = distribution.isConfigured()
+                ? distribution.identify(scope, security.getUserPrincipal().getName(), ExamPdfInput.read(body))
+                : identifyDemo(scope, body);
         JsonObjectBuilder result = Json.createObjectBuilder();
-        store.identify(scope, readPdfBody(body)).ifPresentOrElse(
-                match -> result.add("verdict", match.evidence().name()).add("copyId", match.copyId().toString()),
+        match.ifPresentOrElse(
+                found -> result.add("verdict", found.evidence().name()).add("copyId", found.copyId().toString()),
                 () -> result.add("verdict", "INDETERMINATE"));
         return noStore(Response.ok(result.build()));
+    }
+
+    private Optional<ExamCopyStore.Identification> identifyDemo(TenantId scope, InputStream body)
+            throws GeneralSecurityException {
+        requireDemoEnabled();
+        return store.identify(scope, ExamPdfInput.read(body));
     }
 
     /**
@@ -132,42 +166,9 @@ public class ExamCopyResource {
         return TenantId.parse(tenant).orElseThrow(NotFoundException::new);
     }
 
-    private static void requireDemoEnabled() {
-        if (!Boolean.getBoolean("examguard.copies.demo.enabled")) {
+    private void requireDemoEnabled() {
+        if (distribution.isConfigured() || !Boolean.getBoolean("examguard.copies.demo.enabled")) {
             throw new NotFoundException();
-        }
-    }
-
-    private static byte[] readPdfBody(InputStream body) {
-        if (body == null) {
-            throw new BadRequestException("Document manquant");
-        }
-        byte[] bytes;
-        try {
-            bytes = body.readNBytes(PdfFingerprint.MAX_PDF_BYTES + 1);
-        } catch (IOException e) {
-            throw new BadRequestException("Lecture du document impossible");
-        }
-        if (bytes.length > PdfFingerprint.MAX_PDF_BYTES) {
-            throw new WebApplicationException("Document de plus de 20 Mio", 413);
-        }
-        if (bytes.length == 0) {
-            throw new BadRequestException("Document manquant");
-        }
-        return bytes;
-    }
-
-    private static void validateSource(byte[] pdf) {
-        if (pdf.length < 5 || pdf[0] != '%' || pdf[1] != 'P' || pdf[2] != 'D' || pdf[3] != 'F' || pdf[4] != '-') {
-            throw new BadRequestException("Signature PDF manquante");
-        }
-        try (PDDocument document = Loader.loadPDF(pdf)) {
-            int pages = document.getNumberOfPages();
-            if (document.isEncrypted() || pages < 1 || pages > MAX_PAGES) {
-                throw new BadRequestException("Un PDF non chiffre de 1 a 50 pages est requis");
-            }
-        } catch (IOException e) {
-            throw new BadRequestException("PDF illisible ou chiffre");
         }
     }
 
@@ -188,5 +189,9 @@ public class ExamCopyResource {
 
     private static Response noStore(Response.ResponseBuilder response) {
         return response.header("Cache-Control", "no-store").build();
+    }
+
+    private static Response.ResponseBuilder attachment(byte[] pdf) {
+        return Response.ok(pdf).header("Content-Disposition", "attachment; filename=\"exam-copy.pdf\"");
     }
 }

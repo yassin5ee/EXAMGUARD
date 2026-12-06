@@ -1,0 +1,272 @@
+package tn.supcom.examguard.api.distribution;
+
+import jakarta.json.Json;
+import tn.supcom.examguard.crypto.Nonces;
+import tn.supcom.examguard.domain.TenantId;
+import tn.supcom.examguard.marking.fingerprint.FingerprintCode;
+import tn.supcom.examguard.marking.fingerprint.PdfFingerprint;
+
+import javax.crypto.Cipher;
+import javax.crypto.KDF;
+import javax.crypto.Mac;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.HKDFParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.UUID;
+
+/** Encrypted document files and stable, versioned keys for a durable distribution. */
+final class DistributionProtection {
+    private static final int KEY_BYTES = 32;
+    private static final int NONCE_BYTES = 12;
+    private static final int TAG_BYTES = 16;
+    private static final int MAX_FILE_BYTES = PdfFingerprint.MAX_PDF_BYTES + NONCE_BYTES + TAG_BYTES;
+    private static final String DOCUMENT_KEY = "examguard-pdf-v";
+    private static final String PROOF_KEY = "examguard-proof-v";
+
+    private final Path directory;
+    private final Map<Integer, Keys> versions;
+    private final int currentVersion;
+
+    DistributionProtection(Path directory, Path keyStore, char[] password, int currentVersion)
+            throws IOException, GeneralSecurityException {
+        if (currentVersion < 1 || !directory.isAbsolute() || !keyStore.isAbsolute()) {
+            throw new IllegalArgumentException("Distribution paths must be absolute and the key version positive");
+        }
+        this.directory = Files.createDirectories(directory).toRealPath();
+        this.currentVersion = currentVersion;
+        this.versions = loadKeys(keyStore, password);
+        keys(currentVersion);
+    }
+
+    int currentVersion() {
+        return currentVersion;
+    }
+
+    void write(TenantId tenant, UUID id, byte[] pdf) throws IOException, GeneralSecurityException {
+        if (pdf.length == 0 || pdf.length > PdfFingerprint.MAX_PDF_BYTES) {
+            throw new IOException("Invalid plaintext document size");
+        }
+        byte[] nonce = Nonces.randomGcmNonce();
+        byte[] encrypted = cipher(Cipher.ENCRYPT_MODE, tenant, id, currentVersion, nonce).doFinal(pdf);
+        ByteBuffer buffer = ByteBuffer.allocate(nonce.length + encrypted.length).put(nonce).put(encrypted).flip();
+        Path target = path(id);
+
+        // The transaction publishes the database reference only after the full file is flushed.
+        // CREATE_NEW protects an existing document even if a storage identifier is reused.
+        FileChannel channel = FileChannel.open(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        try (channel) {
+            while (buffer.hasRemaining()) {
+                channel.write(buffer);
+            }
+            channel.force(true);
+        } catch (IOException failure) {
+            try {
+                Files.deleteIfExists(target);
+            } catch (IOException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+    }
+
+    byte[] read(TenantId tenant, UUID id, int version) throws IOException, GeneralSecurityException {
+        byte[] file;
+        try (var input = Files.newInputStream(path(id), LinkOption.NOFOLLOW_LINKS)) {
+            file = input.readNBytes(MAX_FILE_BYTES + 1);
+        }
+        if (file.length <= NONCE_BYTES + TAG_BYTES || file.length > MAX_FILE_BYTES) {
+            throw new IOException("Invalid encrypted document size");
+        }
+        byte[] nonce = Arrays.copyOf(file, NONCE_BYTES);
+        return cipher(Cipher.DECRYPT_MODE, tenant, id, version, nonce)
+                .doFinal(file, NONCE_BYTES, file.length - NONCE_BYTES);
+    }
+
+    void discard(UUID id) throws IOException {
+        Files.deleteIfExists(path(id));
+    }
+
+    byte[] mark(TenantId tenant, UUID versionId, UUID copyId, byte[] source)
+            throws GeneralSecurityException, PdfFingerprint.PdfNotMarkableException {
+        return PdfFingerprint.embed(source, fingerprint(tenant, versionId, copyId, currentVersion));
+    }
+
+    long fingerprint(TenantId tenant, UUID versionId, UUID copyId, int version) throws GeneralSecurityException {
+        SecretKey marking = derive(keys(version).master(), "ExamGuard/marking/tenant/v1:" + tenant, "HmacSHA256");
+        return FingerprintCode.derive(marking, versionId, copyId);
+    }
+
+    String auditActor(TenantId tenant, String actor) throws GeneralSecurityException {
+        SecretKey key = derive(keys(currentVersion).master(), "ExamGuard/audit/actor/v1:" + tenant, "HmacSHA256");
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(key);
+        return "v" + currentVersion + ":" + HexFormat.of().formatHex(mac.doFinal(utf8(actor)));
+    }
+
+    byte[] signCopy(TenantId tenant, UUID versionId, UUID copyId, String recipient, String originalHash,
+                    String copyHash) throws GeneralSecurityException {
+        return sign(copyProof(tenant, versionId, copyId, recipient, originalHash, copyHash, currentVersion));
+    }
+
+    boolean verifyCopy(TenantId tenant, UUID versionId, UUID copyId, String recipient, String originalHash,
+                       String copyHash, int version, byte[] signature) throws GeneralSecurityException {
+        Signature verifier = Signature.getInstance("Ed25519");
+        verifier.initVerify(keys(version).publicKey());
+        verifier.update(copyProof(tenant, versionId, copyId, recipient, originalHash, copyHash, version));
+        return verifier.verify(signature);
+    }
+
+    byte[] signReceipt(TenantId tenant, UUID receiptId, UUID copyId, String recipient, Instant downloadedAt,
+                       String copyHash) throws GeneralSecurityException {
+        return sign(utf8(Json.createObjectBuilder()
+                .add("copyId", copyId.toString())
+                .add("domain", "EG/RECU/1")
+                .add("downloadedAt", downloadedAt.toString())
+                .add("keyVersion", currentVersion)
+                .add("receiptId", receiptId.toString())
+                .add("recipientId", recipient)
+                .add("sha256", copyHash)
+                .add("tenant", tenant.value())
+                .build().toString()));
+    }
+
+    static String sha256(byte[] document) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(document));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private Path path(UUID id) {
+        return directory.resolve(id + ".pdf.gcm");
+    }
+
+    private Cipher cipher(int mode, TenantId tenant, UUID id, int version, byte[] nonce)
+            throws GeneralSecurityException {
+        String context = "ExamGuard/document/v1:" + tenant + ':' + id + ':' + version;
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(mode, derive(keys(version).master(), context, "AES"), new GCMParameterSpec(128, nonce));
+        cipher.updateAAD(utf8(context));
+        return cipher;
+    }
+
+    private byte[] sign(byte[] payload) throws GeneralSecurityException {
+        Signature signature = Signature.getInstance("Ed25519");
+        signature.initSign(keys(currentVersion).privateKey());
+        signature.update(payload);
+        return signature.sign();
+    }
+
+    private static byte[] copyProof(TenantId tenant, UUID versionId, UUID copyId, String recipient,
+                                    String originalHash, String sha256, int version) {
+        return utf8(Json.createObjectBuilder()
+                .add("copyId", copyId.toString())
+                .add("domain", "EG/FILE/1")
+                .add("examId", versionId.toString())
+                .add("keyVersion", version)
+                .add("originalSha256", originalHash)
+                .add("recipientId", recipient)
+                .add("sha256", sha256)
+                .add("tenant", tenant.value())
+                .build().toString());
+    }
+
+    private static SecretKey derive(SecretKey master, String info, String algorithm)
+            throws GeneralSecurityException {
+        var parameters = HKDFParameterSpec.ofExtract().addIKM(master).thenExpand(utf8(info), KEY_BYTES);
+        byte[] material = KDF.getInstance("HKDF-SHA256").deriveData(parameters);
+        try {
+            return new SecretKeySpec(material, algorithm);
+        } finally {
+            Arrays.fill(material, (byte) 0);
+        }
+    }
+
+    private Keys keys(int version) throws GeneralSecurityException {
+        Keys result = versions.get(version);
+        if (result == null) {
+            throw new GeneralSecurityException("Distribution key version unavailable");
+        }
+        return result;
+    }
+
+    private static Map<Integer, Keys> loadKeys(Path file, char[] password) throws IOException, GeneralSecurityException {
+        KeyStore store = KeyStore.getInstance("PKCS12");
+        try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            store.load(input, password);
+        }
+        Map<Integer, Keys> loaded = new HashMap<>();
+        var aliases = store.aliases();
+        while (aliases.hasMoreElements()) {
+            String alias = aliases.nextElement();
+            if (!alias.startsWith(DOCUMENT_KEY)) {
+                continue;
+            }
+            int version = Integer.parseInt(alias.substring(DOCUMENT_KEY.length()));
+            var certificate = store.getCertificate(PROOF_KEY + version);
+            if (version < 1 || !alias.equals(DOCUMENT_KEY + version)
+                    || !(store.getKey(alias, password) instanceof SecretKey master)
+                    || !(store.getKey(PROOF_KEY + version, password) instanceof PrivateKey privateKey)
+                    || certificate == null) {
+                throw new GeneralSecurityException("Incomplete distribution keys");
+            }
+            PublicKey publicKey = certificate.getPublicKey();
+            checkKeys(master, privateKey, publicKey);
+            loaded.put(version, new Keys(master, privateKey, publicKey));
+        }
+        return Map.copyOf(loaded);
+    }
+
+    private static void checkKeys(SecretKey master, PrivateKey privateKey, PublicKey publicKey)
+            throws GeneralSecurityException {
+        byte[] material = master.getEncoded();
+        try {
+            if (!"AES".equals(master.getAlgorithm()) || material == null || material.length != KEY_BYTES) {
+                throw new GeneralSecurityException("Expected an AES-256 master key");
+            }
+        } finally {
+            if (material != null) {
+                Arrays.fill(material, (byte) 0);
+            }
+        }
+        Signature signature = Signature.getInstance("Ed25519");
+        byte[] check = utf8("ExamGuard/distribution/key-check/v1");
+        signature.initSign(privateKey);
+        signature.update(check);
+        byte[] signed = signature.sign();
+        signature.initVerify(publicKey);
+        signature.update(check);
+        if (!signature.verify(signed)) {
+            throw new GeneralSecurityException("Distribution proof key does not match its certificate");
+        }
+    }
+
+    private static byte[] utf8(String value) {
+        return value.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private record Keys(SecretKey master, PrivateKey privateKey, PublicKey publicKey) {
+    }
+}

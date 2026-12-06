@@ -49,5 +49,11 @@
       <artifactId>parsson</artifactId>
       <scope>test</scope>
     </dependency>
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <version>42.7.15</version>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 </project>

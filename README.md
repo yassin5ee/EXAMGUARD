@@ -454,7 +454,8 @@ rubrique est le résultat attendu, non un défaut.
 | ✅ | C-I-D — AES-256-GCM, SHA-256, preuves Ed25519 |
 | ✅ | Identité — **OAuth 2.1, code d'autorisation + PKCE S256**, octroi sans état, PASETO v4.public, Argon2id, pré-hachage SHA3-224, contrôle d'accès appliqué |
 | ✅ | **Multi-établissement** — cloisonnement porté par le pied du jeton, imposé par le compilateur, clés de marquage dérivées par établissement |
-| 🔜 | **Persistance PostgreSQL** — `UserRepository` et `ExamCopyStore` sont en mémoire ; l'interface `UserRepository` est la couture par laquelle une implémentation JPA se substitue sans toucher aux appelants |
+| ✅ | **Distribution persistante** — sessions, versions, exemplaires, quotas et reçus signés sur PostgreSQL. Les PDF chiffrés et les clés versionnées permettent de vérifier les exemplaires après redémarrage. [Configuration et parcours local](deploy/db/README.md) |
+| 🔜 | **Annuaire PostgreSQL** — l'IAM utilise encore l'annuaire de démonstration. Une implémentation JPA de `UserRepository` prendra en charge les comptes persistants |
 | 🔜 | `credential-store` Elytron (ES-CRY-03), pour que les clés ne transitent plus par des propriétés système |
 | 🔜 | Détection de réutilisation des jetons de rafraîchissement, registre de révocation, second facteur TOTP |
 | 🔜 | `Content-Security-Policy` (ES-INT-04), `max-post-size` / `read-timeout` (ES-DSP-02) |

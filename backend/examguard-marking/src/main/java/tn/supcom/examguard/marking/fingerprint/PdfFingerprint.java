@@ -14,6 +14,7 @@ import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.HexFormat;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -281,6 +282,15 @@ public final class PdfFingerprint {
         PDFTextStripper stripper = new PDFTextStripper();
         stripper.setSortByPosition(true);
         return stripper.getText(document);
+    }
+
+    /** Same normalized text digest as detection, for narrowing a stored-source search. */
+    public static Optional<String> textSha256(byte[] pdf) {
+        try (PDDocument document = load(pdf)) {
+            return Optional.of(HexFormat.of().formatHex(normalizedTextHash(document)));
+        } catch (IOException e) {
+            return Optional.empty();
+        }
     }
 
     private static byte[] normalizedTextHash(PDDocument document) throws IOException {
