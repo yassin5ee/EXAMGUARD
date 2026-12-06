@@ -1,0 +1,305 @@
+package tn.supcom.examguard.api.distribution;
+
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
+import org.postgresql.ds.PGSimpleDataSource;
+import tn.supcom.examguard.api.copies.ExamCopyStore.Evidence;
+import tn.supcom.examguard.api.copies.ExamCopyStore.Identification;
+import tn.supcom.examguard.api.copies.ExamCopyStore.Verdict;
+import tn.supcom.examguard.domain.TenantId;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Exercises the distribution migration on an already initialized, disposable PostgreSQL database. */
+@EnabledIfSystemProperty(named = "examguard.test.jdbcUrl", matches = ".+")
+class ExamDistributionPostgresTest {
+    private static final String TEACHER = "teacher";
+    private static final String AUDITOR = "auditor";
+    private static final String AMAL = "amal";
+    private static final String SAMI = "sami";
+    private static final Instant OPENS = Instant.parse("2031-02-03T10:00:00Z");
+    private static final Instant CLOSES = OPENS.plusSeconds(7200);
+    private static final Instant EXAM = CLOSES.plusSeconds(3600);
+    private static final String KEY_PASSWORD_ENV = "EXAMGUARD_TEST_KEYSTORE_PASSWORD";
+    private static final Set<String> LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "::1", "[::1]");
+
+    @TempDir
+    Path workDir;
+
+    private PGSimpleDataSource dataSource;
+    private Path keystore;
+    private String keyPassword;
+
+    @BeforeEach
+    void prepareFixture() throws Exception {
+        dataSource = new PGSimpleDataSource();
+        dataSource.setURL(System.getProperty("examguard.test.jdbcUrl"));
+        assertTrue(LOOPBACK_HOSTS.containsAll(List.of(dataSource.getServerNames())),
+                "La base PostgreSQL jetable doit etre locale.");
+        dataSource.setUser(System.getenv().getOrDefault("EXAMGUARD_TEST_DB_USER", "postgres"));
+        dataSource.setPassword(System.getenv("EXAMGUARD_TEST_DB_PASSWORD"));
+        dataSource.setConnectTimeout(5);
+        dataSource.setSocketTimeout(30);
+
+        keystore = workDir.resolve("distribution.p12");
+        keyPassword = UUID.randomUUID().toString();
+        keytool("-genseckey", "-keyalg", "AES", "-keysize", "256", "-alias", "examguard-pdf-v1");
+        keytool("-genkeypair", "-keyalg", "Ed25519", "-dname", "CN=ExamGuard Test", "-alias", "examguard-proof-v1");
+    }
+
+    @Test
+    void publishedCopiesKeepTheirProofsAndDownloadStateAfterRestart() throws Exception {
+        TenantId tenant = uniqueTenant();
+        TenantId otherTenant = uniqueTenant();
+        ExamDistributionService beforeOpen = serviceAt(OPENS.minusSeconds(60));
+        UUID session = createSession(beforeOpen, tenant);
+        assertEquals(TEACHER, beforeOpen.get(tenant, TEACHER, session).teacher());
+        assertStatus(404, () -> beforeOpen.get(tenant, "other-teacher", session));
+        assertStatus(404, () -> beforeOpen.get(otherTenant, TEACHER, session));
+        assertStatus(409, () -> beforeOpen.publish(tenant, TEACHER, session, List.of(AMAL)));
+
+        byte[] original = samplePdf();
+        var first = beforeOpen.upload(tenant, TEACHER, session, original);
+        assertEquals(1, first.number());
+        assertEquals(first.id(), beforeOpen.upload(tenant, TEACHER, session, original).id());
+        var second = beforeOpen.upload(tenant, TEACHER, session, resave(original, "Sujet final"));
+        assertEquals(2, second.number());
+        assertNotEquals(first.id(), second.id());
+
+        var published = beforeOpen.publish(tenant, TEACHER, session, List.of(AMAL, SAMI));
+        assertEquals(2, published.size());
+        var retried = beforeOpen.publish(tenant, TEACHER, session, List.of(SAMI, AMAL));
+        assertEquals(Set.copyOf(published), Set.copyOf(retried));
+        assertStatus(409, () -> beforeOpen.publish(tenant, TEACHER, session, List.of(AMAL)));
+        assertStatus(409, () -> beforeOpen.upload(tenant, TEACHER, session, original));
+
+        UUID amalCopy = copyFor(published, AMAL);
+        UUID samiCopy = copyFor(published, SAMI);
+        assertStatus(404, () -> beforeOpen.download(tenant, amalCopy, AMAL));
+
+        ExamDistributionService opened = serviceAt(OPENS);
+        assertStatus(404, () -> opened.download(tenant, amalCopy, SAMI));
+        assertStatus(404, () -> opened.download(otherTenant, amalCopy, AMAL));
+        var firstDownload = opened.download(tenant, amalCopy, AMAL);
+
+        ExamDistributionService restarted = serviceAt(OPENS.plusSeconds(60));
+        assertNotNull(restarted.get(tenant, TEACHER, session).publishedAt());
+        var secondDownload = restarted.download(tenant, amalCopy, AMAL);
+        var thirdDownload = restarted.download(tenant, amalCopy, AMAL);
+        assertArrayEquals(firstDownload.pdf(), secondDownload.pdf());
+        assertArrayEquals(firstDownload.pdf(), thirdDownload.pdf());
+        assertStatus(429, () -> restarted.download(tenant, amalCopy, AMAL));
+        assertEquals(Verdict.VALID, restarted.verify(tenant, amalCopy, AUDITOR, firstDownload.pdf()));
+        assertEquals(Verdict.HASH_MISMATCH, restarted.verify(tenant, amalCopy, AUDITOR, original));
+        assertEquals(new Identification(amalCopy, Evidence.EXACT_MATCH),
+                restarted.identify(tenant, AUDITOR, firstDownload.pdf()).orElseThrow());
+        byte[] transformed = resave(firstDownload.pdf(), "Copie enregistree pour audit");
+        assertEquals(new Identification(amalCopy, Evidence.FINGERPRINT_HINT),
+                restarted.identify(tenant, AUDITOR, transformed).orElseThrow());
+        assertStatus(404, () -> restarted.verify(otherTenant, amalCopy, AUDITOR, firstDownload.pdf()));
+        assertTrue(restarted.identify(otherTenant, AUDITOR, transformed).isEmpty());
+
+        ExamDistributionService afterClose = serviceAt(CLOSES);
+        assertStatus(404, () -> afterClose.download(tenant, samiCopy, SAMI));
+        restarted.revoke(tenant, TEACHER, session);
+        assertNotNull(restarted.get(tenant, TEACHER, session).revokedAt());
+        assertStatus(404, () -> restarted.download(tenant, samiCopy, SAMI));
+
+        assertReceipts(tenant, amalCopy, firstDownload.pdf(),
+                Set.of(firstDownload.receiptId(), secondDownload.receiptId(), thirdDownload.receiptId()));
+        assertAuditChain(tenant, Set.of("SESSION_CREATED", "SOURCE_UPLOADED", "DISTRIBUTION_PUBLISHED",
+                "DOWNLOAD_DENIED", "COPY_DOWNLOADED", "COPY_VERIFIED", "COPY_IDENTIFIED", "DISTRIBUTION_REVOKED"));
+    }
+
+    @Test
+    void concurrentDownloadsCannotExceedTheCopyQuota() throws Exception {
+        TenantId tenant = uniqueTenant();
+        ExamDistributionService service = serviceAt(OPENS);
+        UUID session = createSession(service, tenant);
+        service.upload(tenant, TEACHER, session, samplePdf());
+        UUID copy = copyFor(service.publish(tenant, TEACHER, session, List.of(AMAL)), AMAL);
+
+        int requests = 6;
+        var barrier = new CyclicBarrier(requests);
+        List<Callable<Integer>> attempts = new ArrayList<>();
+        for (int index = 0; index < requests; index++) {
+            attempts.add(() -> {
+                barrier.await(10, TimeUnit.SECONDS);
+                try {
+                    service.download(tenant, copy, AMAL);
+                    return 200;
+                } catch (DistributionException failure) {
+                    return failure.status();
+                }
+            });
+        }
+
+        try (var pool = Executors.newFixedThreadPool(requests)) {
+            List<Future<Integer>> results = pool.invokeAll(attempts, 30, TimeUnit.SECONDS);
+            List<Integer> statuses = new ArrayList<>();
+            for (Future<Integer> result : results) {
+                statuses.add(result.get());
+            }
+            assertEquals(3, Collections.frequency(statuses, 200));
+            assertEquals(3, Collections.frequency(statuses, 429));
+        }
+    }
+
+    private void assertReceipts(TenantId tenant, UUID copy, byte[] pdf, Set<UUID> expectedIds) throws Exception {
+        var protection = protection();
+        String hash = DistributionProtection.sha256(pdf);
+        Set<UUID> receivedIds = new HashSet<>();
+        try (var connection = dataSource.getConnection();
+             var statement = connection.prepareStatement("""
+                     SELECT id, recipient, downloaded_at, key_version, signature
+                     FROM examguard.download_receipts WHERE tenant = ? AND copy_id = ?
+                     """)) {
+            statement.setString(1, tenant.value());
+            statement.setObject(2, copy);
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    UUID id = rows.getObject("id", UUID.class);
+                    assertTrue(receivedIds.add(id));
+                    assertEquals(AMAL, rows.getString("recipient"));
+                    assertEquals(1, rows.getInt("key_version"));
+                    Instant time = rows.getObject("downloaded_at", OffsetDateTime.class).toInstant();
+                    assertArrayEquals(protection.signReceipt(tenant, id, copy, AMAL, time, hash),
+                            rows.getBytes("signature"));
+                }
+            }
+        }
+        assertEquals(expectedIds, receivedIds);
+    }
+
+    private void assertAuditChain(TenantId tenant, Set<String> expectedActions) throws Exception {
+        Set<String> actions = new HashSet<>();
+        byte[] previous = null;
+        long event = 1;
+        try (var connection = dataSource.getConnection();
+             var statement = connection.prepareStatement("""
+                     SELECT event_no, action, previous_hash, event_hash
+                     FROM examguard.audit_events WHERE tenant = ? ORDER BY event_no
+                     """)) {
+            statement.setString(1, tenant.value());
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    assertEquals(event++, rows.getLong("event_no"));
+                    assertArrayEquals(previous, rows.getBytes("previous_hash"));
+                    previous = rows.getBytes("event_hash");
+                    assertEquals(32, previous.length);
+                    actions.add(rows.getString("action"));
+                }
+            }
+        }
+        assertTrue(actions.containsAll(expectedActions), () -> "Actions journalisees : " + actions);
+    }
+
+    private ExamDistributionService serviceAt(Instant instant) throws Exception {
+        return new ExamDistributionService(dataSource, protection(), Clock.fixed(instant, ZoneOffset.UTC));
+    }
+
+    private DistributionProtection protection() throws Exception {
+        return new DistributionProtection(workDir.resolve("documents"), keystore, keyPassword.toCharArray(), 1);
+    }
+
+    private static UUID createSession(ExamDistributionService service, TenantId tenant) {
+        return service.create(tenant, TEACHER, "Examen de test", "Mathematiques", EXAM, OPENS, CLOSES).id();
+    }
+
+    private static UUID copyFor(List<ExamDistributionService.PublishedCopy> copies, String recipient) {
+        return copies.stream().filter(copy -> recipient.equals(copy.recipientId())).findFirst().orElseThrow().copyId();
+    }
+
+    private static TenantId uniqueTenant() {
+        return TenantId.of("it-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
+    }
+
+    private static void assertStatus(int expected, Executable operation) {
+        assertEquals(expected, assertThrows(DistributionException.class, operation).status());
+    }
+
+    private void keytool(String... args) throws Exception {
+        String executable = System.getProperty("os.name").startsWith("Windows") ? "keytool.exe" : "keytool";
+        List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", executable).toString()));
+        command.addAll(List.of(args));
+        command.addAll(List.of("-storetype", "PKCS12", "-keystore", keystore.toString(),
+                "-storepass:env", KEY_PASSWORD_ENV, "-keypass:env", KEY_PASSWORD_ENV, "-noprompt"));
+        Path log = workDir.resolve(args[0].substring(1) + ".log");
+        ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile());
+        builder.environment().put(KEY_PASSWORD_ENV, keyPassword);
+        Process process = builder.start();
+        process.getOutputStream().close();
+        if (!process.waitFor(30, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            throw new AssertionError("keytool a depasse le delai de demarrage");
+        }
+        assertEquals(0, process.exitValue(), new String(Files.readAllBytes(log), StandardCharsets.UTF_8));
+    }
+
+    private static byte[] samplePdf() throws IOException {
+        try (var pdf = new PDDocument(); var bytes = new ByteArrayOutputStream()) {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            for (int page = 0; page < 4; page++) {
+                var sheet = new PDPage();
+                pdf.addPage(sheet);
+                try (var content = new PDPageContentStream(pdf, sheet)) {
+                    content.beginText();
+                    content.setFont(font, 11);
+                    content.setLeading(18);
+                    content.newLineAtOffset(45, 700);
+                    for (int line = 0; line < 8; line++) {
+                        content.showText("Question " + (page * 8 + line + 1)
+                                + " all answers should explain your reasoning in clear steps for this written exam.");
+                        content.newLine();
+                    }
+                    content.endText();
+                }
+            }
+            pdf.save(bytes);
+            return bytes.toByteArray();
+        }
+    }
+
+    private static byte[] resave(byte[] pdf, String title) throws IOException {
+        try (var document = Loader.loadPDF(pdf); var bytes = new ByteArrayOutputStream()) {
+            document.getDocumentInformation().setTitle(title);
+            document.save(bytes);
+            return bytes.toByteArray();
+        }
+    }
+}
