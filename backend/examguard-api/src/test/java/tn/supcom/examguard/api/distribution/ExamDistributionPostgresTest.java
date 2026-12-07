@@ -15,6 +15,9 @@ import org.postgresql.ds.PGSimpleDataSource;
 import tn.supcom.examguard.api.copies.ExamCopyStore.Evidence;
 import tn.supcom.examguard.api.copies.ExamCopyStore.Identification;
 import tn.supcom.examguard.api.copies.ExamCopyStore.Verdict;
+import tn.supcom.examguard.crypto.Argon2idHasher;
+import tn.supcom.examguard.crypto.ClientPasswordHash;
+import tn.supcom.examguard.domain.Roles;
 import tn.supcom.examguard.domain.TenantId;
 
 import java.io.ByteArrayOutputStream;
@@ -42,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -86,6 +90,8 @@ class ExamDistributionPostgresTest {
     void publishedCopiesKeepTheirProofsAndDownloadStateAfterRestart() throws Exception {
         TenantId tenant = uniqueTenant();
         TenantId otherTenant = uniqueTenant();
+        seedAccount(tenant, AMAL, Roles.RESPONSABLE_EXAMEN, true);
+        seedAccount(tenant, SAMI, Roles.RESPONSABLE_EXAMEN, true);
         ExamDistributionService beforeOpen = serviceAt(OPENS.minusSeconds(60));
         UUID session = createSession(beforeOpen, tenant);
         assertEquals(TEACHER, beforeOpen.get(tenant, TEACHER, session).teacher());
@@ -101,8 +107,10 @@ class ExamDistributionPostgresTest {
         assertEquals(2, second.number());
         assertNotEquals(first.id(), second.id());
 
+        assertPublicationRejectsIneligibleRecipients(beforeOpen, tenant, otherTenant, session);
         var published = beforeOpen.publish(tenant, TEACHER, session, List.of(AMAL, SAMI));
         assertEquals(2, published.size());
+        disableAccount(tenant, SAMI);
         var retried = beforeOpen.publish(tenant, TEACHER, session, List.of(SAMI, AMAL));
         assertEquals(Set.copyOf(published), Set.copyOf(retried));
         assertStatus(409, () -> beforeOpen.publish(tenant, TEACHER, session, List.of(AMAL)));
@@ -149,6 +157,7 @@ class ExamDistributionPostgresTest {
     @Test
     void concurrentDownloadsCannotExceedTheCopyQuota() throws Exception {
         TenantId tenant = uniqueTenant();
+        seedAccount(tenant, AMAL, Roles.RESPONSABLE_EXAMEN, true);
         ExamDistributionService service = serviceAt(OPENS);
         UUID session = createSession(service, tenant);
         service.upload(tenant, TEACHER, session, samplePdf());
@@ -177,6 +186,74 @@ class ExamDistributionPostgresTest {
             }
             assertEquals(3, Collections.frequency(statuses, 200));
             assertEquals(3, Collections.frequency(statuses, 429));
+        }
+    }
+
+    private void assertPublicationRejectsIneligibleRecipients(ExamDistributionService service, TenantId tenant,
+                                                               TenantId otherTenant, UUID session) throws Exception {
+        String disabled = "disabled-officer";
+        String foreign = "foreign-" + UUID.randomUUID().toString().substring(0, 8);
+        seedAccount(tenant, AUDITOR, Roles.AUDITEUR, true);
+        seedAccount(tenant, disabled, Roles.RESPONSABLE_EXAMEN, false);
+        seedAccount(otherTenant, foreign, Roles.RESPONSABLE_EXAMEN, true);
+
+        List<Path> sources = storedDocuments();
+        for (String ineligible : List.of(AUDITOR, disabled, foreign, "amla", "Amal")) {
+            var failure = assertThrows(DistributionException.class,
+                    () -> service.publish(tenant, TEACHER, session, List.of(AMAL, ineligible)));
+            assertEquals(400, failure.status());
+            assertEquals("INVALID_RECIPIENTS", failure.code());
+        }
+        assertNull(service.get(tenant, TEACHER, session).publishedAt());
+        assertEquals(0, countCopies(tenant, session));
+        assertEquals(sources, storedDocuments());
+    }
+
+    private void seedAccount(TenantId tenant, String username, String role, boolean enabled) throws Exception {
+        char[] password = UUID.randomUUID().toString().toCharArray();
+        String phc = Argon2idHasher.hash(ClientPasswordHash.decode(ClientPasswordHash.of(password)));
+        try (var connection = dataSource.getConnection();
+             var statement = connection.prepareStatement("""
+                     INSERT INTO examguard.iam_accounts (tenant, username, password_hash, role, enabled)
+                     VALUES (?, ?, ?, ?, ?)
+                     """)) {
+            statement.setString(1, tenant.value());
+            statement.setString(2, username);
+            statement.setString(3, phc);
+            statement.setString(4, role);
+            statement.setBoolean(5, enabled);
+            assertEquals(1, statement.executeUpdate());
+        }
+    }
+
+    private void disableAccount(TenantId tenant, String username) throws Exception {
+        try (var connection = dataSource.getConnection();
+             var statement = connection.prepareStatement("""
+                     UPDATE examguard.iam_accounts SET enabled = false WHERE tenant = ? AND username = ?
+                     """)) {
+            statement.setString(1, tenant.value());
+            statement.setString(2, username);
+            assertEquals(1, statement.executeUpdate());
+        }
+    }
+
+    private List<Path> storedDocuments() throws IOException {
+        try (var files = Files.list(workDir.resolve("documents"))) {
+            return files.sorted().toList();
+        }
+    }
+
+    private long countCopies(TenantId tenant, UUID session) throws Exception {
+        try (var connection = dataSource.getConnection();
+             var statement = connection.prepareStatement("""
+                     SELECT count(*) FROM examguard.exam_copies WHERE tenant = ? AND session_id = ?
+                     """)) {
+            statement.setString(1, tenant.value());
+            statement.setObject(2, session);
+            try (var rows = statement.executeQuery()) {
+                assertTrue(rows.next());
+                return rows.getLong(1);
+            }
         }
     }
 

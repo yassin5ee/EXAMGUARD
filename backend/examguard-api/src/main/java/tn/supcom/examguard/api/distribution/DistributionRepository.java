@@ -10,8 +10,10 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /** Transaction-owned JDBC operations for the tenant's exam distribution records. */
@@ -91,6 +93,16 @@ final class DistributionRepository {
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """, version.id(), version.sessionId(), version.number(), version.sha256(),
                 version.textSha256(), version.keyVersion());
+    }
+
+    static boolean recipientsAreEligible(Connection connection, TenantId tenant, List<String> recipients)
+            throws SQLException {
+        String parameters = String.join(", ", Collections.nCopies(recipients.size(), "?"));
+        List<String> matches = list(connection, tenant, """
+                SELECT username FROM examguard.exam_officer_directory
+                WHERE tenant = ? AND username IN (%s)
+                """.formatted(parameters), row -> row.getString("username"), recipients.toArray());
+        return Set.copyOf(matches).containsAll(recipients);
     }
 
     static void insertCopy(Connection connection, TenantId tenant, Copy copy) throws SQLException {

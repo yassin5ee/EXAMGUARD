@@ -4,7 +4,7 @@
   <!--
     Les routes du serveur d'autorisation sont @PermitAll par necessite : on ne peut pas
     exiger un jeton pour en obtenir un. Il n'y a donc aucune contrainte d'autorisation a
-    declarer ici -- mais le transport chiffre, lui, est impose sans exception.
+    declarer ici. Le transport chiffre est impose sur toutes les routes.
 
     C'est d'autant plus imperatif sur cette application que /oauth/authorize recoit le
     mot de passe de l'utilisateur et renvoie un code d'autorisation, et que
