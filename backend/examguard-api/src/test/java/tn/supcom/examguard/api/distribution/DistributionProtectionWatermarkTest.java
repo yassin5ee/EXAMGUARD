@@ -33,6 +33,13 @@ class DistributionProtectionWatermarkTest {
         createKey(keystore, password, "-genkeypair", "-keyalg", "Ed25519", "-dname", "CN=ExamGuard Test",
                 "-alias", "examguard-proof-v1");
 
+        var legacy = new DistributionProtection(workDir.resolve("documents"), keystore, password.toCharArray(), 1);
+        var unavailable = assertThrows(DistributionException.class, () -> legacy.mark(TenantId.of("supcom"),
+                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), sample(), java.time.Instant.now()));
+        assertEquals(503, unavailable.status());
+
+        createKey(keystore, password, "-genkeypair", "-keyalg", "Ed25519", "-dname", "CN=Manifest Test",
+                "-alias", "examguard-manifest-v1");
         var protection = new DistributionProtection(workDir.resolve("documents"), keystore, password.toCharArray(), 1);
         var tenant = TenantId.of("supcom");
         var session = UUID.randomUUID();
@@ -40,8 +47,8 @@ class DistributionProtectionWatermarkTest {
         var copy1 = UUID.randomUUID();
         var copy2 = UUID.randomUUID();
         byte[] source = sample();
-        byte[] a = protection.mark(tenant, session, version, copy1, source);
-        byte[] b = protection.mark(tenant, session, version, copy2, source);
+        byte[] a = protection.mark(tenant, session, version, copy1, source, java.time.Instant.now());
+        byte[] b = protection.mark(tenant, session, version, copy2, source, java.time.Instant.now());
         var key = protection.markingKey(tenant, 1);
         assertEquals(WatermarkCode.derive(key, session), PdfWatermark.detect(a, key).orElseThrow().code());
         assertEquals(PdfWatermark.detect(a, key).orElseThrow().code(), PdfWatermark.detect(b, key).orElseThrow().code());

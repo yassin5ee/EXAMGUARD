@@ -114,3 +114,11 @@ Le travail suit les paramètres de l'annexe A.2. Le banc
 synthétique, les vecteurs indépendants et les limites sont documentés dans
 [WATERMARKING.md](backend/examguard-marking/WATERMARKING.md). La revue croisée
 par l'équipe et la recette sur le corpus final restent nécessaires.
+
+## 8. Sceau stéganographique (F-08 et F-09)
+
+ChatGPT/Codex a aidé à développer le manifeste signé et chiffré, le sceau RVB,
+son insertion dans le PDF, l’extraction côté auditeur et les tests. Les choix
+d’encodage, vecteurs indépendants, résultats et limites sont consignés dans
+[SEAL.md](backend/examguard-marking/SEAL.md). La revue croisée du protocole
+et la recette sur les sujets de l’équipe restent à effectuer.

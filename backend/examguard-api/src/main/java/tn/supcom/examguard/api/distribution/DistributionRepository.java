@@ -170,6 +170,18 @@ final class DistributionRepository {
                 DistributionRepository::readEvidence, copyId);
     }
 
+    static List<Evidence> publishedEvidence(Connection connection, TenantId tenant, UUID exam, int limit)
+            throws SQLException {
+        return list(connection, tenant, """
+                SELECT %s, %s
+                %s
+                JOIN examguard.exam_sessions s ON (c.tenant, c.session_id) = (s.tenant, s.id)
+                WHERE c.tenant = ? AND c.session_id = ? AND s.published_at IS NOT NULL
+                ORDER BY c.id LIMIT ?
+                """.formatted(VERSION_COLUMNS, COPY_COLUMNS, COPY_JOIN_VERSION),
+                DistributionRepository::readEvidence, exam, limit);
+    }
+
     static List<Evidence> findBySha256(Connection connection, TenantId tenant, String sha256) throws SQLException {
         return list(connection, tenant, """
                 SELECT %s, %s

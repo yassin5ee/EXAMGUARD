@@ -6,6 +6,9 @@ import tn.supcom.examguard.api.copies.ExamCopyStore.Identification;
 import tn.supcom.examguard.api.copies.ExamCopyStore.Verdict;
 import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.marking.fingerprint.PdfFingerprint;
+import tn.supcom.examguard.marking.seal.PdfSeal;
+import tn.supcom.examguard.marking.seal.PngSeal;
+import tn.supcom.examguard.marking.seal.SealManifest;
 import tn.supcom.examguard.marking.watermark.ExamWatermark;
 import tn.supcom.examguard.marking.watermark.PdfWatermark;
 import tn.supcom.examguard.marking.watermark.WatermarkCode;
@@ -139,7 +142,7 @@ public class ExamDistributionService {
                 UUID copyId = UUID.randomUUID();
                 byte[] marked;
                 try {
-                    marked = tx.protection.mark(tenant, sessionId, source.id(), copyId, original);
+                    marked = tx.protection.mark(tenant, sessionId, source.id(), copyId, original, now());
                 } catch (IOException e) {
                     throw unmarkable();
                 }
@@ -273,7 +276,12 @@ public class ExamDistributionService {
 
     private Optional<ExamHint> identifyExam(TenantId tenant, String auditor, Detector detector) {
         return transaction(tx -> {
-            var hint = findWatermark(tx, tenant, detector);
+            Optional<ExamHint> hint;
+            try {
+                hint = findWatermark(tx, tenant, detector);
+            } catch (IOException conflict) {
+                hint = Optional.empty();
+            }
             audit(tx, tenant, "EXAM_WATERMARK_CHECKED", auditor, hint.map(ExamHint::sessionId).orElse(null),
                     hint.isPresent() ? "WATERMARK_HINT" : "INDETERMINATE");
             return hint;
@@ -284,27 +292,93 @@ public class ExamDistributionService {
     private static final int MAX_MARKING_KEYS = 8;
 
     private Optional<ExamHint> findWatermark(Transaction tx, TenantId tenant, Detector detector)
-            throws SQLException, GeneralSecurityException {
+            throws SQLException, GeneralSecurityException, IOException {
         var exams = DistributionRepository.publishedExams(tx.connection, tenant, MAX_EXAMS + 1);
-        if (exams.size() > MAX_EXAMS) return Optional.empty();
+        if (exams.size() > MAX_EXAMS) throw new IOException("Exam search limit");
         var versions = exams.stream().map(DistributionRepository.PublishedExam::keyVersion).distinct().toList();
-        if (versions.size() > MAX_MARKING_KEYS) return Optional.empty();
+        if (versions.size() > MAX_MARKING_KEYS) throw new IOException("Key search limit");
         ExamHint found = null;
         for (int version : versions) {
             var key = tx.protection.markingKey(tenant, version);
-            Optional<ExamWatermark.Detection> mark;
-            try {
-                mark = detector.detect(key);
-            } catch (IOException malformedOrConflicting) {
-                return Optional.empty();
-            }
+            var mark = detector.detect(key);
             if (mark.isEmpty()) continue;
+            if (found != null) throw new IOException("Multiple key versions matched");
             for (var exam : exams) {
                 if (exam.keyVersion() == version && WatermarkCode.matches(key, exam.sessionId(), mark.get().code())) {
-                    if (found != null) return Optional.empty();
+                    if (found != null) throw new IOException("Ambiguous watermark");
                     found = new ExamHint(exam.sessionId(), mark.get().agreement());
                 }
             }
+            if (found == null) throw new IOException("Unknown watermark");
+        }
+        return Optional.ofNullable(found);
+    }
+
+    /** The manifest attests its fields only. The detached PDF proof remains a separate check. */
+    public Optional<SealManifest> verifySeal(TenantId tenant, String auditor, byte[] pdf) {
+        return checkSeal(tenant, auditor, pdf, null);
+    }
+
+    public Optional<SealManifest> verifySealPng(TenantId tenant, String auditor, byte[] png, UUID sessionId) {
+        return checkSeal(tenant, auditor, png, Objects.requireNonNull(sessionId));
+    }
+
+    private Optional<SealManifest> checkSeal(TenantId tenant, String auditor, byte[] input, UUID pngSession) {
+        return transaction(tx -> {
+            var result = findManifest(tx, tenant, input, pngSession);
+            audit(tx, tenant, "SEAL_CHECKED", auditor, result.map(SealManifest::copyId).orElse(null),
+                    result.isPresent() ? "MANIFEST_VALID" : "INDETERMINATE");
+            return result;
+        });
+    }
+
+    private Optional<SealManifest> findManifest(Transaction tx, TenantId tenant, byte[] input, UUID pngSession)
+            throws SQLException, GeneralSecurityException, IOException {
+        var image = pngSession == null ? PdfSeal.extract(input) : PngSeal.read(input);
+        if (image.isEmpty()) return Optional.empty();
+        UUID session = pngSession;
+        if (session == null) {
+            Optional<ExamHint> hint;
+            try {
+                hint = findWatermark(tx, tenant, key -> PdfWatermark.scan(input, key));
+            } catch (IOException conflict) {
+                return Optional.empty();
+            }
+            var text = PdfFingerprint.textSha256(input);
+            var sources = text.isEmpty() ? List.<DistributionRepository.Version>of()
+                    : DistributionRepository.findPublishedVersionsByText(tx.connection, tenant, text.get(),
+                            MAX_MATCHING_VERSIONS + 1);
+            if (sources.size() > MAX_MATCHING_VERSIONS) return Optional.empty();
+            if (hint.isPresent()) {
+                session = hint.get().sessionId();
+                if (!sources.isEmpty() && sources.stream().noneMatch(v -> v.sessionId().equals(hint.get().sessionId()))) {
+                    return Optional.empty();
+                }
+            } else if (sources.size() == 1) {
+                session = sources.getFirst().sessionId();
+            } else {
+                return Optional.empty();
+            }
+        }
+        var candidates = DistributionRepository.publishedEvidence(tx.connection, tenant, session, MAX_RECIPIENTS + 1);
+        if (candidates.isEmpty() || candidates.size() > MAX_RECIPIENTS) return Optional.empty();
+        SealManifest found = null;
+        for (var evidence : candidates) {
+            var copy = evidence.copy();
+            var manifest = tx.protection.manifest(tenant, copy, image.get());
+            if (manifest.isEmpty()) continue;
+            var source = evidence.version();
+            long expected = tx.protection.fingerprint(tenant, source.id(), copy.id(), copy.keyVersion());
+            if (found != null || !manifest.get().originalSha256().equals(source.sha256())
+                    || manifest.get().fingerprintId() != (expected >>> 16) || !verifyProof(tx, tenant, evidence)) {
+                return Optional.empty();
+            }
+            if (pngSession == null) {
+                byte[] original = tx.protection.read(tenant, source.id(), source.keyVersion());
+                var fingerprint = PdfFingerprint.detect(original, input);
+                if (fingerprint.isPresent() && fingerprint.get().code() != expected) return Optional.empty();
+            }
+            found = manifest.get();
         }
         return Optional.ofNullable(found);
     }

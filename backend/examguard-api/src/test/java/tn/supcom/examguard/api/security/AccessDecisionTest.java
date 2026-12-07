@@ -73,6 +73,8 @@ class AccessDecisionTest {
                 new Route("identify", Roles.AUDITEUR),
                 new Route("identifyExam", Roles.AUDITEUR),
                 new Route("identifyBanner", Roles.AUDITEUR),
+                new Route("verifySeal", Roles.AUDITEUR),
+                new Route("verifySealPng", Roles.AUDITEUR),
         };
 
         for (Route route : routes) {
