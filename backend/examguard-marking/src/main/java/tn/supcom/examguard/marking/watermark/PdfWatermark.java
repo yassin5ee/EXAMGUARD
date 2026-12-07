@@ -12,6 +12,8 @@ import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink;
 import org.apache.pdfbox.pdmodel.graphics.color.PDDeviceGray;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
+import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
+import tn.supcom.examguard.marking.seal.PngSeal;
 
 import javax.crypto.SecretKey;
 import java.awt.Color;
@@ -41,6 +43,11 @@ public final class PdfWatermark {
 
     public static byte[] embed(byte[] pdf, SecretKey markingKey, UUID examId)
             throws IOException, GeneralSecurityException {
+        return embed(pdf, markingKey, examId, null);
+    }
+
+    public static byte[] embed(byte[] pdf, SecretKey markingKey, UUID examId, byte[] sealPng)
+            throws IOException, GeneralSecurityException {
         BufferedImage marked = ExamWatermark.embed(institutionalBanner(), markingKey, examId);
         long expected = WatermarkCode.derive(markingKey, examId);
         try (PDDocument document = load(pdf); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
@@ -49,8 +56,11 @@ public final class PdfWatermark {
             }
             PDImageXObject header = losslessGray(document, marked);
             PDImageXObject footer = losslessGray(document, footerImage());
+            var seal = sealPng == null ? null : LosslessFactory.createFromImage(document,
+                    PngSeal.read(sealPng).orElseThrow(() -> new IOException("Invalid seal PNG")));
+            int remaining = document.getNumberOfPages();
             for (PDPage page : document.getPages()) {
-                addMargins(document, page, header, footer);
+                addMargins(document, page, header, footer, --remaining == 0 ? seal : null);
             }
             document.save(output);
             byte[] result = output.toByteArray();
@@ -154,7 +164,8 @@ public final class PdfWatermark {
 
     // Reserve the two bands inside the existing CropBox. Scale the original
     // content uniformly so text remains searchable and word spacing stays proportional.
-    private static void addMargins(PDDocument document, PDPage page, PDImageXObject header, PDImageXObject footer)
+    private static void addMargins(PDDocument document, PDPage page, PDImageXObject header, PDImageXObject footer,
+                                   PDImageXObject seal)
             throws IOException {
         PDRectangle original = page.getCropBox();
         float x = original.getLowerLeftX(), y = original.getLowerLeftY();
@@ -168,9 +179,10 @@ public final class PdfWatermark {
         float bannerWidth = width - 2 * SIDE_MARGIN;
         float bannerHeight = bannerWidth * ExamWatermark.HEIGHT / ExamWatermark.WIDTH;
         float top = bannerHeight + 12;
-        float scale = (height - top - FOOTER_HEIGHT) / height;
+        float bottom = seal == null ? FOOTER_HEIGHT : 62;
+        float scale = (height - top - bottom) / height;
         if (scale < 0.70f) throw new IOException("Insufficient space for watermark");
-        float dx = (1 - scale) * (x + width / 2), dy = (1 - scale) * y + FOOTER_HEIGHT;
+        float dx = (1 - scale) * (x + width / 2), dy = (1 - scale) * y + bottom;
         // Link rectangles are in page coordinates, outside the content stream.
         for (var annotation : page.getAnnotations()) {
             if (!(annotation instanceof PDAnnotationLink link) || link.getRectangle() == null
@@ -188,7 +200,12 @@ public final class PdfWatermark {
         }
         try (var stream = new PDPageContentStream(document, page, PDPageContentStream.AppendMode.APPEND, true, true)) {
             stream.drawImage(header, x + SIDE_MARGIN, y + height - top + 6, bannerWidth, bannerHeight);
-            stream.drawImage(footer, x + SIDE_MARGIN, y + 2, bannerWidth, FOOTER_HEIGHT - 4);
+            if (seal == null) {
+                stream.drawImage(footer, x + SIDE_MARGIN, y + 2, bannerWidth, FOOTER_HEIGHT - 4);
+            } else {
+                stream.drawImage(footer, x + SIDE_MARGIN, y + 23, bannerWidth - 60, FOOTER_HEIGHT - 4);
+                stream.drawImage(seal, x + width - SIDE_MARGIN - 50, y + 6, 50, 50);
+            }
         }
     }
 

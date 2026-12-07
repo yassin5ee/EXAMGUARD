@@ -6,6 +6,10 @@ import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.marking.fingerprint.FingerprintCode;
 import tn.supcom.examguard.marking.fingerprint.PdfFingerprint;
 import tn.supcom.examguard.marking.watermark.PdfWatermark;
+import tn.supcom.examguard.marking.seal.PdfSeal;
+import tn.supcom.examguard.marking.seal.PngSeal;
+import tn.supcom.examguard.marking.seal.SealArtwork;
+import tn.supcom.examguard.marking.seal.SealManifest;
 
 import javax.crypto.Cipher;
 import javax.crypto.KDF;
@@ -14,6 +18,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.HKDFParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -23,6 +28,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.GeneralSecurityException;
+import java.security.KeyPair;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -34,6 +40,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /** Encrypted document files and stable, versioned keys for a durable distribution. */
@@ -44,6 +51,8 @@ final class DistributionProtection {
     private static final int MAX_FILE_BYTES = PdfFingerprint.MAX_PDF_BYTES + NONCE_BYTES + TAG_BYTES;
     private static final String DOCUMENT_KEY = "examguard-pdf-v";
     private static final String PROOF_KEY = "examguard-proof-v";
+
+    private static final String MANIFEST_KEY = "examguard-manifest-v";
 
     private final Path directory;
     private final Map<Integer, Keys> versions;
@@ -108,15 +117,33 @@ final class DistributionProtection {
         Files.deleteIfExists(path(id));
     }
 
-    byte[] mark(TenantId tenant, UUID sessionId, UUID versionId, UUID copyId, byte[] source)
+    byte[] mark(TenantId tenant, UUID sessionId, UUID versionId, UUID copyId, byte[] source, Instant issuedAt)
             throws GeneralSecurityException, IOException {
+        KeyPair signing = keys(currentVersion).manifest();
+        if (signing == null) {
+            throw new DistributionException(503, "SEAL_UNAVAILABLE", "Service de scellement indisponible.");
+        }
         long code = fingerprint(tenant, versionId, copyId, currentVersion);
         byte[] personalized = PdfFingerprint.embed(source, code);
-        byte[] marked = PdfWatermark.embed(personalized, markingKey(tenant, currentVersion), sessionId);
+        var key = markingKey(tenant, currentVersion);
+        var manifest = new SealManifest(sessionId, copyId, code >>> 16, issuedAt.getEpochSecond(), sha256(source));
+        var seal = PngSeal.embed(SealArtwork.create(), manifest, key, signing.getPrivate());
+        byte[] marked = PdfWatermark.embed(personalized, key, sessionId, PngSeal.encode(seal));
+        var recovered = PdfSeal.extract(marked).orElseThrow(() -> new IOException("Missing serialized seal"));
+        if (PngSeal.extract(recovered, key, signing.getPublic(), sessionId, copyId).filter(manifest::equals).isEmpty()) {
+            throw new IOException("Serialized seal verification failed");
+        }
         if (PdfFingerprint.detect(source, marked).filter(d -> d.code() == code).isEmpty()) {
             throw new IOException("Watermark did not preserve the recipient fingerprint");
         }
         return marked;
+    }
+
+    Optional<SealManifest> manifest(TenantId tenant, DistributionRepository.Copy copy, BufferedImage seal)
+            throws GeneralSecurityException {
+        KeyPair pair = keys(copy.keyVersion()).manifest();
+        if (pair == null) return Optional.empty();
+        return PngSeal.extract(seal, markingKey(tenant, copy.keyVersion()), pair.getPublic(), copy.sessionId(), copy.id());
     }
 
     long fingerprint(TenantId tenant, UUID versionId, UUID copyId, int version) throws GeneralSecurityException {
@@ -244,7 +271,23 @@ final class DistributionProtection {
             }
             PublicKey publicKey = certificate.getPublicKey();
             checkKeys(master, privateKey, publicKey);
-            loaded.put(version, new Keys(master, privateKey, publicKey));
+            KeyPair manifest = null;
+            String name = MANIFEST_KEY + version;
+            if (store.containsAlias(name)) {
+                if (!(store.getKey(name, password) instanceof PrivateKey signing) || store.getCertificate(name) == null) {
+                    throw new GeneralSecurityException("Incomplete manifest key");
+                }
+                var verification = store.getCertificate(name).getPublicKey();
+                checkKeys(master, signing, verification);
+                manifest = new KeyPair(verification, signing);
+            }
+            loaded.put(version, new Keys(master, privateKey, publicKey, manifest));
+        }
+        for (Keys keys : loaded.values()) {
+            if (keys.manifest() != null && loaded.values().stream()
+                    .anyMatch(other -> other.publicKey().equals(keys.manifest().getPublic()))) {
+                throw new GeneralSecurityException("Manifest and proof signing keys must be independent");
+            }
         }
         return Map.copyOf(loaded);
     }
@@ -277,6 +320,6 @@ final class DistributionProtection {
         return value.getBytes(StandardCharsets.UTF_8);
     }
 
-    private record Keys(SecretKey master, PrivateKey privateKey, PublicKey publicKey) {
+    private record Keys(SecretKey master, PrivateKey privateKey, PublicKey publicKey, KeyPair manifest) {
     }
 }

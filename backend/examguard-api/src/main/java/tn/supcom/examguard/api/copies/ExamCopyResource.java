@@ -25,6 +25,7 @@ import tn.supcom.examguard.api.distribution.ExamDistributionService;
 import tn.supcom.examguard.domain.Roles;
 import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.marking.fingerprint.PdfFingerprint;
+import tn.supcom.examguard.marking.seal.SealManifest;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -164,14 +165,49 @@ public class ExamCopyResource {
     public Response identifyBanner(@PathParam("tenant") String tenant, InputStream body, @Context SecurityContext security) {
         TenantId scope = requireTenant(tenant);
         if (!distribution.isConfigured()) throw new NotFoundException();
+        return examResult(distribution.identifyBanner(scope, security.getUserPrincipal().getName(), readImage(body)));
+    }
+
+    private static byte[] readImage(InputStream body) {
         int limit = 10 * 1024 * 1024;
         try {
             byte[] image = body.readNBytes(limit + 1);
             if (image.length > limit) throw new WebApplicationException("Image de plus de 10 Mio", 413);
-            return examResult(distribution.identifyBanner(scope, security.getUserPrincipal().getName(), image));
+            return image;
         } catch (IOException e) {
             throw new BadRequestException("Image illisible");
         }
+    }
+
+    @POST
+    @Path("/verify-seal")
+    @Consumes(PDF)
+    @RolesAllowed(Roles.AUDITEUR)
+    public Response verifySeal(@PathParam("tenant") String tenant, InputStream body, @Context SecurityContext security) {
+        TenantId scope = requireTenant(tenant);
+        if (!distribution.isConfigured()) throw new NotFoundException();
+        return sealResult(distribution.verifySeal(scope, security.getUserPrincipal().getName(), ExamPdfInput.read(body)));
+    }
+
+    @POST
+    @Path("/verify-seal")
+    @Consumes("image/png")
+    @RolesAllowed(Roles.AUDITEUR)
+    public Response verifySealPng(@PathParam("tenant") String tenant, @QueryParam("sessionId") String session,
+                                  InputStream body, @Context SecurityContext security) {
+        TenantId scope = requireTenant(tenant);
+        if (!distribution.isConfigured()) throw new NotFoundException();
+        return sealResult(distribution.verifySealPng(scope, security.getUserPrincipal().getName(),
+                readImage(body), parseId(session)));
+    }
+
+    private static Response sealResult(Optional<SealManifest> manifest) {
+        var result = Json.createObjectBuilder();
+        manifest.ifPresentOrElse(m -> result.add("verdict", "MANIFEST_VALID")
+                        .add("sessionId", m.examId().toString()).add("copyId", m.copyId().toString())
+                        .add("issuedAt", java.time.Instant.ofEpochSecond(m.issuedAt()).toString()),
+                () -> result.add("verdict", "INDETERMINATE"));
+        return noStore(Response.ok(result.build()));
     }
 
     private static Response examResult(Optional<ExamDistributionService.ExamHint> hint) {

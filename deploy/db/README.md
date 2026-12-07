@@ -64,12 +64,23 @@ les utilisateurs.
 
 Utiliser un répertoire hors de l'arborescence web et du dépôt. Le compte WildFly
 doit pouvoir y écrire les PDF chiffrés et lire le magasin de clés. Initialiser le
-PKCS#12 avec `keytool` du JDK 25. Les deux commandes demandent le même mot de passe.
+PKCS#12 avec `keytool` du JDK 25. Les trois commandes demandent le même mot de passe.
 
 ```text
 keytool -genseckey -alias examguard-pdf-v1 -keyalg AES -keysize 256 -storetype PKCS12 -keystore examguard-distribution.p12
 keytool -genkeypair -alias examguard-proof-v1 -keyalg Ed25519 -dname CN=ExamGuard-Distribution -validity 3650 -storetype PKCS12 -keystore examguard-distribution.p12
+keytool -genkeypair -alias examguard-manifest-v1 -keyalg Ed25519 -dname CN=ExamGuard-Manifest -validity 3650 -storetype PKCS12 -keystore examguard-distribution.p12
 ```
+
+**Mise à jour F-08**. Pour un magasin existant, sauvegarder le PKCS#12 hors
+du dépôt, vérifier le chemin configuré et les alias avec `keytool -list -keystore
+examguard-distribution.p12`. Si la clé de manifeste manque, exécuter uniquement
+la troisième commande dans le dossier du magasin, en adaptant le nom du fichier
+et le suffixe à la version active. Redémarrer WildFly après mise à jour. Conserver
+les anciennes clés. La même clé Ed25519 ne peut pas signer les preuves et les
+manifestes. Si l’alias du manifeste manque, les nouvelles publications renvoient
+HTTP 503 `SEAL_UNAVAILABLE`. Les anciens PDF restent accessibles et leur preuve
+détachée reste vérifiable. Aucune migration SQL supplémentaire n’est requise.
 
 Définir `EXAMGUARD_DISTRIBUTION_KEYSTORE_PASSWORD`, `EXAMGUARD_DB_PASSWORD` et
 `EXAMGUARD_IAM_DB_PASSWORD` dans l'environnement du processus WildFly. Passer les

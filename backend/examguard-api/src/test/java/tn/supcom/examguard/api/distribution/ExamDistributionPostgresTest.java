@@ -6,6 +6,7 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -86,6 +87,7 @@ class ExamDistributionPostgresTest {
         keyPassword = UUID.randomUUID().toString();
         keytool("-genseckey", "-keyalg", "AES", "-keysize", "256", "-alias", "examguard-pdf-v1");
         keytool("-genkeypair", "-keyalg", "Ed25519", "-dname", "CN=ExamGuard Test", "-alias", "examguard-proof-v1");
+        keytool("-genkeypair", "-keyalg", "Ed25519", "-dname", "CN=Manifest Test", "-alias", "examguard-manifest-v1");
     }
 
     @Test
@@ -132,6 +134,26 @@ class ExamDistributionPostgresTest {
 
         ExamDistributionService restarted = serviceAt(OPENS.plusSeconds(60));
         assertNotNull(restarted.get(tenant, TEACHER, session).publishedAt());
+        var manifest = restarted.verifySeal(tenant, AUDITOR, firstDownload.pdf()).orElseThrow();
+        assertEquals(amalCopy, manifest.copyId());
+        assertEquals(session, manifest.examId());
+        assertEquals(second.sha256(), manifest.originalSha256());
+        assertEquals(OPENS.minusSeconds(60).getEpochSecond(), manifest.issuedAt());
+        assertTrue(restarted.verifySeal(otherTenant, AUDITOR, firstDownload.pdf()).isEmpty());
+        assertTrue(restarted.verifySeal(tenant, AUDITOR, original).isEmpty());
+        var png = tn.supcom.examguard.marking.seal.PngSeal.encode(
+                tn.supcom.examguard.marking.seal.PdfSeal.extract(firstDownload.pdf()).orElseThrow());
+        assertEquals(manifest, restarted.verifySealPng(tenant, AUDITOR, png, session).orElseThrow());
+        assertTrue(restarted.verifySealPng(tenant, AUDITOR, png, UUID.randomUUID()).isEmpty());
+        // The original text still selects the session if the header has disappeared.
+        var noHeader = replaceImage(firstDownload.pdf(), 1600, null);
+        assertTrue(restarted.identifyExam(tenant, AUDITOR, noHeader).isEmpty());
+        assertEquals(manifest, restarted.verifySeal(tenant, AUDITOR, noHeader).orElseThrow());
+        var otherPdf = protection().read(tenant, samiCopy, 1);
+        assertEquals(samiCopy, restarted.verifySeal(tenant, AUDITOR, otherPdf).orElseThrow().copyId());
+        var transplanted = replaceImage(firstDownload.pdf(), 256, otherPdf);
+        assertTrue(restarted.verifySeal(tenant, AUDITOR, transplanted).isEmpty());
+        assertTrue(restarted.verifySeal(tenant, AUDITOR, replaceImage(firstDownload.pdf(), 256, null)).isEmpty());
         var hint = restarted.identifyExam(tenant, AUDITOR, firstDownload.pdf()).orElseThrow();
         assertEquals(session, hint.sessionId());
         assertTrue(hint.agreement() > 0.5 && hint.agreement() <= 1);
@@ -150,6 +172,7 @@ class ExamDistributionPostgresTest {
         var rotated = new ExamDistributionService(dataSource,
                 new DistributionProtection(workDir.resolve("documents"), keystore, keyPassword.toCharArray(), 2),
                 Clock.fixed(OPENS.plusSeconds(90), ZoneOffset.UTC));
+        assertEquals(manifest, rotated.verifySeal(tenant, AUDITOR, firstDownload.pdf()).orElseThrow());
         assertEquals(hint, rotated.identifyExam(tenant, AUDITOR, firstDownload.pdf()).orElseThrow());
         var secondDownload = restarted.download(tenant, amalCopy, AMAL);
         var thirdDownload = restarted.download(tenant, amalCopy, AMAL);
@@ -161,6 +184,7 @@ class ExamDistributionPostgresTest {
         assertEquals(new Identification(amalCopy, Evidence.EXACT_MATCH),
                 restarted.identify(tenant, AUDITOR, firstDownload.pdf()).orElseThrow());
         byte[] transformed = resave(firstDownload.pdf(), "Copie enregistree pour audit");
+        assertEquals(manifest, restarted.verifySeal(tenant, AUDITOR, transformed).orElseThrow());
         assertEquals(new Identification(amalCopy, Evidence.FINGERPRINT_HINT),
                 restarted.identify(tenant, AUDITOR, transformed).orElseThrow());
         assertStatus(404, () -> restarted.verify(otherTenant, amalCopy, AUDITOR, firstDownload.pdf()));
@@ -175,7 +199,7 @@ class ExamDistributionPostgresTest {
         assertReceipts(tenant, amalCopy, firstDownload.pdf(),
                 Set.of(firstDownload.receiptId(), secondDownload.receiptId(), thirdDownload.receiptId()));
         assertAuditChain(tenant, Set.of("SESSION_CREATED", "SOURCE_UPLOADED", "DISTRIBUTION_PUBLISHED",
-                "DOWNLOAD_DENIED", "COPY_DOWNLOADED", "COPY_VERIFIED", "COPY_IDENTIFIED", "EXAM_WATERMARK_CHECKED",
+                "DOWNLOAD_DENIED", "COPY_DOWNLOADED", "COPY_VERIFIED", "COPY_IDENTIFIED", "EXAM_WATERMARK_CHECKED", "SEAL_CHECKED",
                 "DISTRIBUTION_REVOKED"));
     }
 
@@ -394,6 +418,27 @@ class ExamDistributionPostgresTest {
             }
             pdf.save(bytes);
             return bytes.toByteArray();
+        }
+    }
+
+    private static byte[] replaceImage(byte[] pdf, int width, byte[] donor) throws IOException {
+        try (var doc = Loader.loadPDF(pdf);
+             var output = new ByteArrayOutputStream()) {
+            for (var page : doc.getPages()) {
+                var resources = page.getResources();
+                for (var name : resources.getXObjectNames()) {
+                    if (resources.getXObject(name) instanceof PDImageXObject image
+                            && image.getWidth() == width && image.getHeight() > 48) {
+                        var blank = new java.awt.image.BufferedImage(10, 10, java.awt.image.BufferedImage.TYPE_INT_RGB);
+                        var replacement = donor == null ? blank :
+                                tn.supcom.examguard.marking.seal.PdfSeal.extract(donor).orElseThrow();
+                        resources.put(name, org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory
+                                .createFromImage(doc, replacement));
+                    }
+                }
+            }
+            doc.save(output);
+            return output.toByteArray();
         }
     }
 
