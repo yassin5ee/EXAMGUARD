@@ -179,6 +179,18 @@ final class DistributionRepository {
                 DistributionRepository::readEvidence, sha256);
     }
 
+    record PublishedExam(UUID sessionId, int keyVersion) { }
+
+    static List<PublishedExam> publishedExams(Connection connection, TenantId tenant, int limit) throws SQLException {
+        return list(connection, tenant, """
+                SELECT DISTINCT c.session_id, c.key_version
+                FROM examguard.exam_copies c
+                JOIN examguard.exam_sessions s ON (s.tenant, s.id) = (c.tenant, c.session_id)
+                WHERE c.tenant = ? AND s.published_at IS NOT NULL
+                ORDER BY c.key_version, c.session_id LIMIT ?
+                """, row -> new PublishedExam(row.getObject(1, UUID.class), row.getInt(2)), limit);
+    }
+
     static List<Version> findPublishedVersionsByText(Connection connection, TenantId tenant, String textSha256,
                                                      int limit) throws SQLException {
         return list(connection, tenant, """

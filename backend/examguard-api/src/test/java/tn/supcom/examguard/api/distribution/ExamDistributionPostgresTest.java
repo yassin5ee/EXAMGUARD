@@ -19,6 +19,8 @@ import tn.supcom.examguard.crypto.Argon2idHasher;
 import tn.supcom.examguard.crypto.ClientPasswordHash;
 import tn.supcom.examguard.domain.Roles;
 import tn.supcom.examguard.domain.TenantId;
+import tn.supcom.examguard.marking.watermark.PdfWatermark;
+import tn.supcom.examguard.marking.watermark.WatermarkCode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -124,9 +126,31 @@ class ExamDistributionPostgresTest {
         assertStatus(404, () -> opened.download(tenant, amalCopy, SAMI));
         assertStatus(404, () -> opened.download(otherTenant, amalCopy, AMAL));
         var firstDownload = opened.download(tenant, amalCopy, AMAL);
+        var markingKey = protection().markingKey(tenant, 1);
+        assertEquals(WatermarkCode.derive(markingKey, session),
+                PdfWatermark.detect(firstDownload.pdf(), markingKey).orElseThrow().code());
 
         ExamDistributionService restarted = serviceAt(OPENS.plusSeconds(60));
         assertNotNull(restarted.get(tenant, TEACHER, session).publishedAt());
+        var hint = restarted.identifyExam(tenant, AUDITOR, firstDownload.pdf()).orElseThrow();
+        assertEquals(session, hint.sessionId());
+        assertTrue(hint.agreement() > 0.5 && hint.agreement() <= 1);
+        assertTrue(restarted.identifyExam(otherTenant, AUDITOR, firstDownload.pdf()).isEmpty());
+        assertTrue(restarted.identifyExam(tenant, AUDITOR, original).isEmpty());
+        assertTrue(restarted.identifyExam(tenant, AUDITOR,
+                PdfWatermark.embed(original, markingKey, UUID.randomUUID())).isEmpty());
+        try (var input = Loader.loadPDF(firstDownload.pdf()); var single = new PDDocument();
+             var bytes = new ByteArrayOutputStream()) {
+            single.importPage(input.getPage(0));
+            single.save(bytes);
+            assertEquals(session, restarted.identifyExam(tenant, AUDITOR, bytes.toByteArray()).orElseThrow().sessionId());
+        }
+        keytool("-genseckey", "-keyalg", "AES", "-keysize", "256", "-alias", "examguard-pdf-v2");
+        keytool("-genkeypair", "-keyalg", "Ed25519", "-dname", "CN=ExamGuard Test", "-alias", "examguard-proof-v2");
+        var rotated = new ExamDistributionService(dataSource,
+                new DistributionProtection(workDir.resolve("documents"), keystore, keyPassword.toCharArray(), 2),
+                Clock.fixed(OPENS.plusSeconds(90), ZoneOffset.UTC));
+        assertEquals(hint, rotated.identifyExam(tenant, AUDITOR, firstDownload.pdf()).orElseThrow());
         var secondDownload = restarted.download(tenant, amalCopy, AMAL);
         var thirdDownload = restarted.download(tenant, amalCopy, AMAL);
         assertArrayEquals(firstDownload.pdf(), secondDownload.pdf());
@@ -151,7 +175,8 @@ class ExamDistributionPostgresTest {
         assertReceipts(tenant, amalCopy, firstDownload.pdf(),
                 Set.of(firstDownload.receiptId(), secondDownload.receiptId(), thirdDownload.receiptId()));
         assertAuditChain(tenant, Set.of("SESSION_CREATED", "SOURCE_UPLOADED", "DISTRIBUTION_PUBLISHED",
-                "DOWNLOAD_DENIED", "COPY_DOWNLOADED", "COPY_VERIFIED", "COPY_IDENTIFIED", "DISTRIBUTION_REVOKED"));
+                "DOWNLOAD_DENIED", "COPY_DOWNLOADED", "COPY_VERIFIED", "COPY_IDENTIFIED", "EXAM_WATERMARK_CHECKED",
+                "DISTRIBUTION_REVOKED"));
     }
 
     @Test

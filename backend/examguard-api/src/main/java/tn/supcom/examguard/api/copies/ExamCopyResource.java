@@ -26,6 +26,7 @@ import tn.supcom.examguard.domain.Roles;
 import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.marking.fingerprint.PdfFingerprint;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.security.GeneralSecurityException;
@@ -141,6 +142,43 @@ public class ExamCopyResource {
         JsonObjectBuilder result = Json.createObjectBuilder();
         match.ifPresentOrElse(
                 found -> result.add("verdict", found.evidence().name()).add("copyId", found.copyId().toString()),
+                () -> result.add("verdict", "INDETERMINATE"));
+        return noStore(Response.ok(result.build()));
+    }
+
+    @POST
+    @Path("/identify-exam")
+    @Consumes(PDF)
+    @RolesAllowed(Roles.AUDITEUR)
+    public Response identifyExam(@PathParam("tenant") String tenant, InputStream body, @Context SecurityContext security) {
+        TenantId scope = requireTenant(tenant);
+        if (!distribution.isConfigured()) throw new NotFoundException();
+        var hint = distribution.identifyExam(scope, security.getUserPrincipal().getName(), ExamPdfInput.read(body));
+        return examResult(hint);
+    }
+
+    @POST
+    @Path("/identify-exam")
+    @Consumes({"image/png", "image/jpeg"})
+    @RolesAllowed(Roles.AUDITEUR)
+    public Response identifyBanner(@PathParam("tenant") String tenant, InputStream body, @Context SecurityContext security) {
+        TenantId scope = requireTenant(tenant);
+        if (!distribution.isConfigured()) throw new NotFoundException();
+        int limit = 10 * 1024 * 1024;
+        try {
+            byte[] image = body.readNBytes(limit + 1);
+            if (image.length > limit) throw new WebApplicationException("Image de plus de 10 Mio", 413);
+            return examResult(distribution.identifyBanner(scope, security.getUserPrincipal().getName(), image));
+        } catch (IOException e) {
+            throw new BadRequestException("Image illisible");
+        }
+    }
+
+    private static Response examResult(Optional<ExamDistributionService.ExamHint> hint) {
+        var result = Json.createObjectBuilder();
+        hint.ifPresentOrElse(
+                found -> result.add("verdict", "WATERMARK_HINT").add("sessionId", found.sessionId().toString())
+                        .add("agreement", found.agreement()),
                 () -> result.add("verdict", "INDETERMINATE"));
         return noStore(Response.ok(result.build()));
     }

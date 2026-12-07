@@ -6,7 +6,11 @@ import tn.supcom.examguard.api.copies.ExamCopyStore.Identification;
 import tn.supcom.examguard.api.copies.ExamCopyStore.Verdict;
 import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.marking.fingerprint.PdfFingerprint;
+import tn.supcom.examguard.marking.watermark.ExamWatermark;
+import tn.supcom.examguard.marking.watermark.PdfWatermark;
+import tn.supcom.examguard.marking.watermark.WatermarkCode;
 
+import javax.crypto.SecretKey;
 import javax.naming.InitialContext;
 import javax.naming.NamingException;
 import javax.sql.DataSource;
@@ -135,8 +139,8 @@ public class ExamDistributionService {
                 UUID copyId = UUID.randomUUID();
                 byte[] marked;
                 try {
-                    marked = tx.protection.mark(tenant, source.id(), copyId, original);
-                } catch (PdfFingerprint.PdfNotMarkableException e) {
+                    marked = tx.protection.mark(tenant, sessionId, source.id(), copyId, original);
+                } catch (IOException e) {
                     throw unmarkable();
                 }
                 if (marked.length > PdfFingerprint.MAX_PDF_BYTES) {
@@ -247,6 +251,62 @@ public class ExamDistributionService {
                     result.map(value -> value.evidence().name()).orElse("INDETERMINATE"));
             return result;
         });
+    }
+
+    public record ExamHint(UUID sessionId, double agreement) { }
+
+    /** Separate exam-level evidence. A copied banner must never identify a recipient. */
+    public Optional<ExamHint> identifyExam(TenantId tenant, String auditor, byte[] candidate) {
+        return identifyExam(tenant, auditor, key -> PdfWatermark.scan(candidate, key));
+    }
+
+    public Optional<ExamHint> identifyBanner(TenantId tenant, String auditor, byte[] image) {
+        var banner = ExamWatermark.readBanner(image);
+        return identifyExam(tenant, auditor, key -> banner.isPresent()
+                ? ExamWatermark.detect(banner.get(), key) : Optional.empty());
+    }
+
+    @FunctionalInterface
+    private interface Detector {
+        Optional<ExamWatermark.Detection> detect(SecretKey key) throws GeneralSecurityException, IOException;
+    }
+
+    private Optional<ExamHint> identifyExam(TenantId tenant, String auditor, Detector detector) {
+        return transaction(tx -> {
+            var hint = findWatermark(tx, tenant, detector);
+            audit(tx, tenant, "EXAM_WATERMARK_CHECKED", auditor, hint.map(ExamHint::sessionId).orElse(null),
+                    hint.isPresent() ? "WATERMARK_HINT" : "INDETERMINATE");
+            return hint;
+        });
+    }
+
+    private static final int MAX_EXAMS = 4096;
+    private static final int MAX_MARKING_KEYS = 8;
+
+    private Optional<ExamHint> findWatermark(Transaction tx, TenantId tenant, Detector detector)
+            throws SQLException, GeneralSecurityException {
+        var exams = DistributionRepository.publishedExams(tx.connection, tenant, MAX_EXAMS + 1);
+        if (exams.size() > MAX_EXAMS) return Optional.empty();
+        var versions = exams.stream().map(DistributionRepository.PublishedExam::keyVersion).distinct().toList();
+        if (versions.size() > MAX_MARKING_KEYS) return Optional.empty();
+        ExamHint found = null;
+        for (int version : versions) {
+            var key = tx.protection.markingKey(tenant, version);
+            Optional<ExamWatermark.Detection> mark;
+            try {
+                mark = detector.detect(key);
+            } catch (IOException malformedOrConflicting) {
+                return Optional.empty();
+            }
+            if (mark.isEmpty()) continue;
+            for (var exam : exams) {
+                if (exam.keyVersion() == version && WatermarkCode.matches(key, exam.sessionId(), mark.get().code())) {
+                    if (found != null) return Optional.empty();
+                    found = new ExamHint(exam.sessionId(), mark.get().agreement());
+                }
+            }
+        }
+        return Optional.ofNullable(found);
     }
 
     private Optional<Identification> findFingerprint(Transaction tx, TenantId tenant, byte[] candidate)

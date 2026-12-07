@@ -5,6 +5,7 @@ import tn.supcom.examguard.crypto.Nonces;
 import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.marking.fingerprint.FingerprintCode;
 import tn.supcom.examguard.marking.fingerprint.PdfFingerprint;
+import tn.supcom.examguard.marking.watermark.PdfWatermark;
 
 import javax.crypto.Cipher;
 import javax.crypto.KDF;
@@ -107,14 +108,23 @@ final class DistributionProtection {
         Files.deleteIfExists(path(id));
     }
 
-    byte[] mark(TenantId tenant, UUID versionId, UUID copyId, byte[] source)
-            throws GeneralSecurityException, PdfFingerprint.PdfNotMarkableException {
-        return PdfFingerprint.embed(source, fingerprint(tenant, versionId, copyId, currentVersion));
+    byte[] mark(TenantId tenant, UUID sessionId, UUID versionId, UUID copyId, byte[] source)
+            throws GeneralSecurityException, IOException {
+        long code = fingerprint(tenant, versionId, copyId, currentVersion);
+        byte[] personalized = PdfFingerprint.embed(source, code);
+        byte[] marked = PdfWatermark.embed(personalized, markingKey(tenant, currentVersion), sessionId);
+        if (PdfFingerprint.detect(source, marked).filter(d -> d.code() == code).isEmpty()) {
+            throw new IOException("Watermark did not preserve the recipient fingerprint");
+        }
+        return marked;
     }
 
     long fingerprint(TenantId tenant, UUID versionId, UUID copyId, int version) throws GeneralSecurityException {
-        SecretKey marking = derive(keys(version).master(), "ExamGuard/marking/tenant/v1:" + tenant, "HmacSHA256");
-        return FingerprintCode.derive(marking, versionId, copyId);
+        return FingerprintCode.derive(markingKey(tenant, version), versionId, copyId);
+    }
+
+    SecretKey markingKey(TenantId tenant, int version) throws GeneralSecurityException {
+        return derive(keys(version).master(), "ExamGuard/marking/tenant/v1:" + tenant, "HmacSHA256");
     }
 
     String auditActor(TenantId tenant, String actor) throws GeneralSecurityException {
