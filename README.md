@@ -238,6 +238,7 @@ comptes et **n'a accès ni aux sujets ni à l'investigation**.
 | `GET /api/t/{tenant}/exam-copies/{id}/download` | `RESPONSABLE_EXAMEN` |
 | `POST /api/t/{tenant}/exam-copies/verify` | `AUDITEUR` |
 | `POST /api/t/{tenant}/exam-copies/identify` | `AUDITEUR` |
+| `POST /api/t/{tenant}/exam-copies/identify-exam` | `AUDITEUR` · PDF ou bandeau PNG/JPEG recadré, distribution persistante |
 | `GET`/`POST /iam/oauth/authorize` | `@PermitAll`, assumé — on ne peut pas exiger un jeton pour en obtenir un |
 | `POST /iam/oauth/token` | `@PermitAll`, assumé — protégé par PKCE, non par un rôle |
 | `GET /iam/oauth/paseto-key`, métadonnées | `@PermitAll`, assumé — une clé publique est faite pour être publiée |
@@ -451,6 +452,7 @@ rubrique est le résultat attendu, non un défaut.
 | ✅ | Durcissement du transport — TLS 1.3 seul, HSTS, CAA, quatre hôtes cloisonnés, scripts de retour arrière |
 | ✅ | Barrière de construction ArchUnit (ES-AUZ-01) |
 | ✅ | Dissimulation — empreinte PDF géométrique, 3× redondance, ajustement moindres carrés |
+| ✅ | **Watermarking (F-10)** — filigrane DWT–DCT–QIM de 48 bits par session, bandeau sans perte et mention visible sur chaque page. Format A4 conservé. Recherche par session disponible pour l’auditeur. [Implémentation et limites](backend/examguard-marking/WATERMARKING.md) |
 | ✅ | C-I-D — AES-256-GCM, SHA-256, preuves Ed25519 |
 | ✅ | Identité — **OAuth 2.1, code d'autorisation + PKCE S256**, octroi sans état, PASETO v4.public, Argon2id, pré-hachage SHA3-224, contrôle d'accès appliqué |
 | ✅ | **Multi-établissement** — cloisonnement porté par le pied du jeton, imposé par le compilateur, clés de marquage dérivées par établissement |

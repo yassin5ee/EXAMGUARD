@@ -104,3 +104,13 @@ de la validation des destinataires avant publication et des tests associés. Les
 vérifications locales couvrent le cloisonnement par établissement, l'état actif des
 comptes, les droits des deux rôles PostgreSQL et le refus d'une publication
 contenant un destinataire invalide.
+
+## 7. Watermarking de l'examen (F-10)
+
+ChatGPT/Codex a assisté l'implémentation du moteur de watermarking DWT–DCT–QIM,
+du bandeau PDF et de son détecteur aveugle, de l'intégration dans la distribution
+persistante, de la recherche par session, des tests et de la documentation.
+Le travail suit les paramètres de l'annexe A.2. Le banc
+synthétique, les vecteurs indépendants et les limites sont documentés dans
+[WATERMARKING.md](backend/examguard-marking/WATERMARKING.md). La revue croisée
+par l'équipe et la recette sur le corpus final restent nécessaires.
