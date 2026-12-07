@@ -186,6 +186,9 @@ public class AuthorizeResource {
                             + (redirectUri.indexOf('?') >= 0 ? "&" : "?")
                             + "code=" + encode(signed)
                             + (state == null || state.isEmpty() ? "" : "&state=" + encode(state)))));
+        } catch (UserRepository.Unavailable e) {
+            LOGGER.log(Level.WARNING, "Annuaire de comptes indisponible.");
+            return redirectError(redirectUri, state, OAuthError.SERVER_ERROR);
         } catch (GeneralSecurityException e) {
             LOGGER.log(Level.SEVERE, e, () -> "Signature du code impossible");
             return redirectError(redirectUri, state, OAuthError.SERVER_ERROR);

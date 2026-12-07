@@ -2,6 +2,7 @@ package tn.supcom.examguard.iam.auth;
 
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Typed;
 import tn.supcom.examguard.domain.Roles;
 import tn.supcom.examguard.domain.TenantId;
 
@@ -41,6 +42,7 @@ import java.util.logging.Logger;
  * redeploiement -- limite assumee de cette etape, que la bascule vers PostgreSQL leve.
  */
 @ApplicationScoped
+@Typed(PropertiesUserRepository.class)
 public class PropertiesUserRepository implements UserRepository {
 
     /** Propriete systeme donnant le chemin du fichier de comptes. */
@@ -94,7 +96,7 @@ public class PropertiesUserRepository implements UserRepository {
      * ambiguite : {@code a/b} ne peut venir que du couple ({@code a}, {@code b}).
      */
     private static String key(TenantId tenant, String username) {
-        return tenant.value() + '/' + username.trim().toLowerCase(Locale.ROOT);
+        return tenant.value() + '/' + UserRepository.canonicalUsername(username);
     }
 
     @Override

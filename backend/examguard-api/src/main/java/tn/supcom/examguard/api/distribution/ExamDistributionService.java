@@ -109,7 +109,7 @@ public class ExamDistributionService {
         if (recipients.isEmpty() || recipients.size() > MAX_RECIPIENTS
                 || recipients.stream().anyMatch(recipient -> !USERNAME.matcher(recipient).matches())
                 || new HashSet<>(recipients).size() != recipients.size()) {
-            throw new DistributionException(400, "INVALID_RECIPIENTS", "Destinataires invalides.");
+            throw invalidRecipients();
         }
 
         return transaction(tx -> {
@@ -121,6 +121,9 @@ public class ExamDistributionService {
             }
             if (!now().isBefore(session.closesAt())) {
                 throw new DistributionException(409, "WINDOW_CLOSED", "La distribution est cloturee.");
+            }
+            if (!DistributionRepository.recipientsAreEligible(tx.connection, tenant, recipients)) {
+                throw invalidRecipients();
             }
 
             byte[] original = tx.protection.read(tenant, source.id(), source.keyVersion());
@@ -325,6 +328,10 @@ public class ExamDistributionService {
 
     private static DistributionException unmarkable() {
         return new DistributionException(422, "PDF_NOT_MARKABLE", "Le sujet ne peut pas etre marque.");
+    }
+
+    private static DistributionException invalidRecipients() {
+        return new DistributionException(400, "INVALID_RECIPIENTS", "Destinataires invalides.");
     }
 
     private <T> T transaction(Operation<T> operation) {

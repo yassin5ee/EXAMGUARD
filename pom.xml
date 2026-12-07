@@ -49,6 +49,7 @@
       « No provider found » et les revendications des jetons ne sont pas testables.
     -->
     <version.parsson>1.1.7</version.parsson>
+    <version.postgresql>42.7.15</version.postgresql>
     <version.junit>5.14.4</version.junit>
     <version.archunit>1.5.1</version.archunit>
 
@@ -93,6 +94,13 @@
         <groupId>org.eclipse.parsson</groupId>
         <artifactId>parsson</artifactId>
         <version>${version.parsson}</version>
+        <scope>test</scope>
+      </dependency>
+
+      <dependency>
+        <groupId>org.postgresql</groupId>
+        <artifactId>postgresql</artifactId>
+        <version>${version.postgresql}</version>
         <scope>test</scope>
       </dependency>
 

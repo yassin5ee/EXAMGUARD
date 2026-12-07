@@ -96,3 +96,11 @@ En validant ce document dans le dépôt GitHub, chaque membre confirme l'exactit
 | Ahmed Abdelhedi | Engagé | 09/11/2026 |
 | Laith Gritli | Engagé | 09/11/2026 |
 | Mohamed Yassine Amri | Engagé | 09/11/2026 |
+
+## 6. Annuaire PostgreSQL et validation des destinataires
+
+Codex a assisté l'implémentation de l'annuaire JDBC, de la migration PostgreSQL,
+de la validation des destinataires avant publication et des tests associés. Les
+vérifications locales couvrent le cloisonnement par établissement, l'état actif des
+comptes, les droits des deux rôles PostgreSQL et le refus d'une publication
+contenant un destinataire invalide.

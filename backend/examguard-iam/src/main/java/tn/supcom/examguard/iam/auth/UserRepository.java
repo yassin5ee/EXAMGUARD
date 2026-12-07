@@ -2,16 +2,13 @@ package tn.supcom.examguard.iam.auth;
 
 import tn.supcom.examguard.domain.TenantId;
 
+import java.util.Locale;
 import java.util.Optional;
 
 /**
  * Acces en lecture a l'annuaire des comptes.
  *
- * <p>Couture de remplacement : une implementation JPA sur PostgreSQL se substitue a
- * {@link PropertiesUserRepository} sans que
- * {@link tn.supcom.examguard.iam.oauth.AuthorizeResource} et {@link TokenIssuer}
- * n'aient rien a changer. C'est pour cela que l'interface existe des maintenant, alors
- * qu'elle n'a qu'une seule implementation.
+ * <p>L'annuaire PostgreSQL et l'annuaire de demonstration partagent ce contrat.
  *
  * <p><b>La recherche prend le locataire, et il n'existe aucune variante sans lui.</b>
  * Un meme identifiant -- {@code alice} -- peut designer deux personnes differentes dans
@@ -28,6 +25,17 @@ public interface UserRepository {
      */
     Optional<UserAccount> findByUsername(TenantId tenant, String username);
 
-    /** @return le nombre de comptes connus, tous etablissements confondus. Journalise au demarrage. */
+    /** @return le nombre de comptes connus, tous etablissements confondus. */
     int size();
+
+    static String canonicalUsername(String username) {
+        return username.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /** Un annuaire configure ne peut pas repondre a la recherche. */
+    final class Unavailable extends RuntimeException {
+        Unavailable(Throwable cause) {
+            super("Annuaire de comptes indisponible", cause);
+        }
+    }
 }
