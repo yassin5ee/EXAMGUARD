@@ -68,6 +68,7 @@ class AccessDecisionTest {
         record Route(String method, String role) { }
         Route[] routes = {
                 new Route("issue", Roles.ENSEIGNANT),
+                new Route("listMyCopies", Roles.RESPONSABLE_EXAMEN),
                 new Route("download", Roles.RESPONSABLE_EXAMEN),
                 new Route("verify", Roles.AUDITEUR),
                 new Route("identify", Roles.AUDITEUR),

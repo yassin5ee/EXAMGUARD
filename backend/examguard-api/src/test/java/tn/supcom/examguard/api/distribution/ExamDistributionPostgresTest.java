@@ -16,6 +16,8 @@ import org.postgresql.ds.PGSimpleDataSource;
 import tn.supcom.examguard.api.copies.ExamCopyStore.Evidence;
 import tn.supcom.examguard.api.copies.ExamCopyStore.Identification;
 import tn.supcom.examguard.api.copies.ExamCopyStore.Verdict;
+import tn.supcom.examguard.api.distribution.ExamDistributionService.CopyAvailability;
+import tn.supcom.examguard.api.distribution.ExamDistributionService.CopySummary;
 import tn.supcom.examguard.crypto.Argon2idHasher;
 import tn.supcom.examguard.crypto.ClientPasswordHash;
 import tn.supcom.examguard.domain.Roles;
@@ -28,6 +30,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -122,9 +126,21 @@ class ExamDistributionPostgresTest {
 
         UUID amalCopy = copyFor(published, AMAL);
         UUID samiCopy = copyFor(published, SAMI);
+        var upcoming = beforeOpen.listMyCopies(tenant, AMAL, 25, null).copies().getFirst();
+        assertEquals(amalCopy, upcoming.copyId());
+        assertEquals(session, upcoming.sessionId());
+        assertEquals("Examen de test", upcoming.title());
+        assertEquals("Mathematiques", upcoming.subject());
+        assertEquals(EXAM, upcoming.examAt());
+        assertEquals(OPENS, upcoming.opensAt());
+        assertEquals(CLOSES, upcoming.closesAt());
+        assertEquals(CopyAvailability.UPCOMING, upcoming.availability());
         assertStatus(404, () -> beforeOpen.download(tenant, amalCopy, AMAL));
 
         ExamDistributionService opened = serviceAt(OPENS);
+        var available = opened.listMyCopies(tenant, AMAL, 25, null).copies().getFirst();
+        assertEquals(CopyAvailability.AVAILABLE, available.availability());
+        assertEquals(3, available.remainingDownloads());
         assertStatus(404, () -> opened.download(tenant, amalCopy, SAMI));
         assertStatus(404, () -> opened.download(otherTenant, amalCopy, AMAL));
         var firstDownload = opened.download(tenant, amalCopy, AMAL);
@@ -134,6 +150,9 @@ class ExamDistributionPostgresTest {
 
         ExamDistributionService restarted = serviceAt(OPENS.plusSeconds(60));
         assertNotNull(restarted.get(tenant, TEACHER, session).publishedAt());
+        var afterDownload = restarted.listMyCopies(tenant, AMAL, 25, null);
+        assertEquals(2, afterDownload.copies().getFirst().remainingDownloads());
+        assertEquals(afterDownload, restarted.listMyCopies(tenant, AMAL, 25, null));
         var manifest = restarted.verifySeal(tenant, AUDITOR, firstDownload.pdf()).orElseThrow();
         assertEquals(amalCopy, manifest.copyId());
         assertEquals(session, manifest.examId());
@@ -178,6 +197,9 @@ class ExamDistributionPostgresTest {
         var thirdDownload = restarted.download(tenant, amalCopy, AMAL);
         assertArrayEquals(firstDownload.pdf(), secondDownload.pdf());
         assertArrayEquals(firstDownload.pdf(), thirdDownload.pdf());
+        var exhausted = restarted.listMyCopies(tenant, AMAL, 25, null).copies().getFirst();
+        assertEquals(CopyAvailability.DOWNLOAD_LIMIT, exhausted.availability());
+        assertEquals(0, exhausted.remainingDownloads());
         assertStatus(429, () -> restarted.download(tenant, amalCopy, AMAL));
         assertEquals(Verdict.VALID, restarted.verify(tenant, amalCopy, AUDITOR, firstDownload.pdf()));
         assertEquals(Verdict.HASH_MISMATCH, restarted.verify(tenant, amalCopy, AUDITOR, original));
@@ -191,9 +213,13 @@ class ExamDistributionPostgresTest {
         assertTrue(restarted.identify(otherTenant, AUDITOR, transformed).isEmpty());
 
         ExamDistributionService afterClose = serviceAt(CLOSES);
+        assertEquals(CopyAvailability.CLOSED,
+                afterClose.listMyCopies(tenant, SAMI, 25, null).copies().getFirst().availability());
         assertStatus(404, () -> afterClose.download(tenant, samiCopy, SAMI));
         restarted.revoke(tenant, TEACHER, session);
         assertNotNull(restarted.get(tenant, TEACHER, session).revokedAt());
+        assertEquals(CopyAvailability.REVOKED,
+                restarted.listMyCopies(tenant, SAMI, 25, null).copies().getFirst().availability());
         assertStatus(404, () -> restarted.download(tenant, samiCopy, SAMI));
 
         assertReceipts(tenant, amalCopy, firstDownload.pdf(),
@@ -201,6 +227,50 @@ class ExamDistributionPostgresTest {
         assertAuditChain(tenant, Set.of("SESSION_CREATED", "SOURCE_UPLOADED", "DISTRIBUTION_PUBLISHED",
                 "DOWNLOAD_DENIED", "COPY_DOWNLOADED", "COPY_VERIFIED", "COPY_IDENTIFIED", "EXAM_WATERMARK_CHECKED", "SEAL_CHECKED",
                 "DISTRIBUTION_REVOKED"));
+    }
+
+    @Test
+    void assignedCopyPagesStayWithinTheOfficersPublishedSessions() throws Exception {
+        TenantId tenant = uniqueTenant();
+        TenantId otherTenant = uniqueTenant();
+        UUID highTie = UUID.fromString("f0000000-0000-0000-0000-000000000000");
+        UUID lowTie = UUID.fromString("10000000-0000-0000-0000-000000000000");
+        UUID olderCopy = UUID.fromString("e0000000-0000-0000-0000-000000000000");
+        UUID samiCopy = UUID.randomUUID();
+        UUID foreignCopy = UUID.randomUUID();
+        UUID draftCopy = UUID.randomUUID();
+        Instant publishedAt = OPENS.minusSeconds(60);
+        try (var connection = dataSource.getConnection()) {
+            connection.setAutoCommit(false);
+            seedAssignedCopy(connection, tenant, AMAL, lowTie, EXAM, publishedAt);
+            seedAssignedCopy(connection, tenant, AMAL, olderCopy, EXAM.minusSeconds(60), publishedAt);
+            seedAssignedCopy(connection, tenant, AMAL, highTie, EXAM, publishedAt);
+            seedAssignedCopy(connection, tenant, SAMI, samiCopy, EXAM.plusSeconds(60), publishedAt);
+            seedAssignedCopy(connection, otherTenant, AMAL, foreignCopy, EXAM.plusSeconds(60), publishedAt);
+            seedAssignedCopy(connection, tenant, AMAL, draftCopy, EXAM.plusSeconds(60), null);
+            connection.commit();
+        }
+
+        var service = serviceAt(OPENS);
+        var first = service.listMyCopies(tenant, AMAL, 1, null);
+        assertEquals(List.of(highTie), first.copies().stream().map(CopySummary::copyId).toList());
+        assertEquals(highTie, first.nextCursor());
+
+        var last = service.listMyCopies(tenant, AMAL, 2, first.nextCursor());
+        assertEquals(List.of(lowTie, olderCopy), last.copies().stream().map(CopySummary::copyId).toList());
+        assertNull(last.nextCursor());
+        assertTrue(service.listMyCopies(tenant, AMAL, 2, olderCopy).copies().isEmpty());
+
+        assertEquals(List.of(samiCopy), service.listMyCopies(tenant, SAMI, 25, null).copies()
+                .stream().map(CopySummary::copyId).toList());
+        assertEquals(List.of(foreignCopy), service.listMyCopies(otherTenant, AMAL, 25, null).copies()
+                .stream().map(CopySummary::copyId).toList());
+        assertTrue(service.listMyCopies(tenant, "unassigned-officer", 25, null).copies().isEmpty());
+        for (UUID unusableCursor : List.of(samiCopy, foreignCopy, draftCopy, UUID.randomUUID())) {
+            var page = service.listMyCopies(tenant, AMAL, 25, unusableCursor);
+            assertTrue(page.copies().isEmpty());
+            assertNull(page.nextCursor());
+        }
     }
 
     @Test
@@ -256,6 +326,20 @@ class ExamDistributionPostgresTest {
         assertNull(service.get(tenant, TEACHER, session).publishedAt());
         assertEquals(0, countCopies(tenant, session));
         assertEquals(sources, storedDocuments());
+    }
+
+    private static void seedAssignedCopy(Connection connection, TenantId tenant, String recipient, UUID copyId,
+                                         Instant examAt, Instant publishedAt) throws SQLException {
+        UUID sessionId = UUID.randomUUID();
+        UUID versionId = UUID.randomUUID();
+        String digest = "ab".repeat(32);
+        DistributionRepository.insertSession(connection, tenant,
+                new DistributionRepository.Session(sessionId, TEACHER, "Examen de test", "Mathematiques",
+                        examAt, OPENS, CLOSES, publishedAt, null));
+        DistributionRepository.insertVersion(connection, tenant,
+                new DistributionRepository.Version(versionId, sessionId, 1, digest, digest, 1));
+        DistributionRepository.insertCopy(connection, tenant,
+                new DistributionRepository.Copy(copyId, sessionId, versionId, recipient, digest, new byte[64], 1, 0));
     }
 
     private void seedAccount(TenantId tenant, String username, String role, boolean enabled) throws Exception {

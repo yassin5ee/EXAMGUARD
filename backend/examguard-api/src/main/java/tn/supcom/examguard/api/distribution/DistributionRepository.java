@@ -56,6 +56,9 @@ final class DistributionRepository {
     record DownloadCandidate(Session session, Evidence evidence) {
     }
 
+    record AssignedCopy(UUID copyId, Session session, int downloadCount) {
+    }
+
     static void insertSession(Connection connection, TenantId tenant, Session session) throws SQLException {
         updateOne(connection, tenant, """
                 INSERT INTO examguard.exam_sessions
@@ -130,6 +133,31 @@ final class DistributionRepository {
                 UPDATE examguard.exam_sessions s SET revoked_at = ?
                 FROM scope WHERE s.tenant = scope.tenant AND s.id = ? AND s.revoked_at IS NULL
                 """, at, sessionId);
+    }
+
+    static List<AssignedCopy> listAssignedCopies(Connection connection, TenantId tenant, String recipient,
+                                                  int limit, UUID after) throws SQLException {
+        String sql = """
+                SELECT %s, c.id AS copy_id, c.download_count
+                FROM examguard.exam_copies c
+                JOIN examguard.exam_sessions s ON (s.tenant, s.id) = (c.tenant, c.session_id)
+                WHERE c.tenant = ? AND c.recipient = ? AND s.published_at IS NOT NULL
+                """.formatted(SESSION_COLUMNS);
+        Object[] parameters = {recipient, limit};
+        if (after != null) {
+            sql += """
+                    AND (s.exam_at, c.id) < (
+                        SELECT a.exam_at, p.id
+                        FROM examguard.exam_copies p
+                        JOIN examguard.exam_sessions a ON (a.tenant, a.id) = (p.tenant, p.session_id)
+                        WHERE p.tenant = ? AND p.recipient = ? AND p.id = ? AND a.published_at IS NOT NULL
+                    )
+                    """;
+            parameters = new Object[]{recipient, tenant.value(), recipient, after, limit};
+        }
+        return list(connection, tenant, sql + "ORDER BY s.exam_at DESC, c.id DESC LIMIT ?",
+                row -> new AssignedCopy(row.getObject("copy_id", UUID.class), readSession(row),
+                        row.getInt("download_count")), parameters);
     }
 
     static Optional<DownloadCandidate> lockDownload(Connection connection, TenantId tenant, UUID copyId,

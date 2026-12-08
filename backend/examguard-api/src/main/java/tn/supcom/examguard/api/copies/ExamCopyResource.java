@@ -7,6 +7,7 @@ import jakarta.json.Json;
 import jakarta.json.JsonObjectBuilder;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HEAD;
 import jakarta.ws.rs.NotFoundException;
@@ -74,6 +75,44 @@ public class ExamCopyResource {
                 .add("copyId", copyId.toString())
                 .add("downloadUrl", download.getRawPath())
                 .build()));
+    }
+
+    @GET
+    @RolesAllowed(Roles.RESPONSABLE_EXAMEN)
+    public Response listMyCopies(@PathParam("tenant") String tenant,
+                                 @DefaultValue("25") @QueryParam("limit") String limit,
+                                 @QueryParam("after") String after,
+                                 @Context SecurityContext security, @Context UriInfo uri) {
+        TenantId scope = requireTenant(tenant);
+        UUID cursor = after == null ? null : parseId(after);
+        int pageSize;
+        try {
+            pageSize = Integer.parseInt(limit);
+        } catch (NumberFormatException invalidLimit) {
+            throw new BadRequestException("Limite de page invalide");
+        }
+        var page = distribution.listMyCopies(scope, security.getUserPrincipal().getName(), pageSize, cursor);
+        var copies = Json.createArrayBuilder();
+        for (var copy : page.copies()) {
+            String downloadUrl = uri.getAbsolutePathBuilder().segment(copy.copyId().toString(), "download")
+                    .build().getRawPath();
+            copies.add(Json.createObjectBuilder()
+                    .add("copyId", copy.copyId().toString())
+                    .add("sessionId", copy.sessionId().toString())
+                    .add("title", copy.title())
+                    .add("subject", copy.subject())
+                    .add("examAt", copy.examAt().toString())
+                    .add("opensAt", copy.opensAt().toString())
+                    .add("closesAt", copy.closesAt().toString())
+                    .add("availability", copy.availability().name())
+                    .add("remainingDownloads", copy.remainingDownloads())
+                    .add("downloadUrl", downloadUrl));
+        }
+        var result = Json.createObjectBuilder().add("copies", copies);
+        if (page.nextCursor() != null) {
+            result.add("nextCursor", page.nextCursor().toString());
+        }
+        return noStore(Response.ok(result.build()));
     }
 
     @GET
