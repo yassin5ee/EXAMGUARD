@@ -173,9 +173,14 @@ le port 80 doit rester libre pour la première émission du certificat.
 
 ### Contenu statique des deux PWA
 
+Pour le frontoffice, utiliser le contenu de l'artefact `frontoffice` de la CI,
+ou construire le répertoire `dist` avec Node.js sur la machine de préparation.
+
 ```bash
+npm --prefix /opt/examguard-src/frontends/frontoffice ci
+npm --prefix /opt/examguard-src/frontends/frontoffice run build
 install -d -o wildfly -g wildfly /var/opt/wildfly/www/root /var/opt/wildfly/www/admin
-cp -rT /opt/examguard-src/frontends/frontoffice /var/opt/wildfly/www/root
+cp -rT /opt/examguard-src/frontends/frontoffice/dist /var/opt/wildfly/www/root
 cp -rT /opt/examguard-src/frontends/admin       /var/opt/wildfly/www/admin
 chown -R wildfly:wildfly /var/opt/wildfly/www
 ```
@@ -183,6 +188,8 @@ chown -R wildfly:wildfly /var/opt/wildfly/www
 Contrairement au développement, les `.properties` de production ne pointent pas
 sur le dépôt : ils pointent sur `/var/opt/wildfly/www/...`. Le contenu doit donc
 y être recopié à chaque mise à jour du frontend.
+Le client OAuth `frontoffice-supcom` doit enregistrer l'URI exacte
+`https://examguard.tr3m0x.me/callback`. [Parcours et configuration](../frontends/frontoffice/README.md)
 
 ---
 

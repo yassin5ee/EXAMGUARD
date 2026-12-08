@@ -6,6 +6,7 @@ import tn.supcom.examguard.domain.TenantId;
 
 import java.io.IOException;
 import java.io.Reader;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -121,12 +122,17 @@ public class PropertiesClientRegistry implements ClientRegistry {
      * comparaison exacte de fonctionner comme prevu.
      */
     private static boolean isAcceptableRedirectUri(String uri) {
-        if (uri == null || uri.isBlank() || uri.indexOf('#') >= 0) {
+        try {
+            URI redirect = URI.create(uri);
+            String host = redirect.getHost();
+            if (host == null || redirect.getRawUserInfo() != null || redirect.getRawFragment() != null
+                    || redirect.getPort() > 65535) {
+                return false;
+            }
+            return "https".equals(redirect.getScheme()) || ("http".equals(redirect.getScheme())
+                    && ("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host)));
+        } catch (IllegalArgumentException invalid) {
             return false;
         }
-        if (uri.startsWith("https://")) {
-            return true;
-        }
-        return uri.startsWith("http://127.0.0.1") || uri.startsWith("http://localhost");
     }
 }

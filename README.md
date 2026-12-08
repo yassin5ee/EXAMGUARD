@@ -461,6 +461,7 @@ rubrique est le résultat attendu, non un défaut.
 | ✅ | **Distribution persistante** — sessions, versions, exemplaires, quotas et reçus signés sur PostgreSQL. Les PDF chiffrés et les clés versionnées permettent de vérifier les exemplaires après redémarrage. [Configuration et parcours local](deploy/db/README.md) |
 | ✅ | **Annuaire PostgreSQL** — l'IAM lit les comptes persistants via un DataSource dédié. La publication valide la liste des responsables actifs dans le même établissement. [Configuration et parcours local](deploy/db/README.md) |
 | ✅ | **Consultation des exemplaires (F-07, responsable)** — le responsable peut lister ses exemplaires publiés, connaître leur disponibilité et retrouver leur lien de téléchargement. [API et pagination](deploy/db/README.md#parcours-à-vérifier) |
+| ✅ | **Frontoffice responsable** — connexion OAuth avec PKCE, liste paginée des exemplaires et téléchargement avec actualisation du quota. [Configuration et recette](frontends/frontoffice/README.md) |
 | 🔜 | `credential-store` Elytron (ES-CRY-03), pour que les clés ne transitent plus par des propriétés système |
 | 🔜 | Détection de réutilisation des jetons de rafraîchissement, registre de révocation, second facteur TOTP |
 | 🔜 | `Content-Security-Policy` (ES-INT-04), `max-post-size` / `read-timeout` (ES-DSP-02) |

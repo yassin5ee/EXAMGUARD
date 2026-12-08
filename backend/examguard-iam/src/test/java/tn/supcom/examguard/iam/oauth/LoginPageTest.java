@@ -3,6 +3,8 @@ package tn.supcom.examguard.iam.oauth;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -12,6 +14,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * le mot de passe est saisi. Un script injecte dans cette page peut le lire.
  */
 class LoginPageTest {
+
+    @Test
+    void permitsTheRegisteredBrowserCallbackAndKeepsScriptAndFrameRestrictions() {
+        String policy = AuthorizeResource.loginContentSecurityPolicy(
+                URI.create("https://examguard.local:8443/callback?client=frontoffice"));
+        assertEquals("default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://examguard.local:8443; "
+                + "frame-ancestors 'none'", policy);
+        assertTrue(AuthorizeResource.loginContentSecurityPolicy(null).contains("form-action 'none'"));
+    }
 
     @Test
     @DisplayName("les cinq caracteres dangereux sont echappes")
