@@ -68,16 +68,32 @@ test('rejects an OAuth callback with mismatched state before contacting IAM', as
 test('only downloads the authenticated copy from its expected API origin and path', async t => {
   const api = createCopyApi('https://api.examguard.local', 'supcom', 'fixture-token');
   const copyId = '34083efa-d78c-4458-9df7-33ca406ee8b2';
+  const receiptId = 'f8dc63c4-5961-4140-aa7f-08f53cec62f1';
   const path = '/api/t/supcom/exam-copies/' + copyId + '/download';
   const request = t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url.href, 'https://api.examguard.local' + path);
     assert.equal(options.headers.Authorization, 'Bearer fixture-token');
     assert.equal(options.redirect, 'error');
-    return new Response('%PDF-fixture', { headers: { 'Content-Type': 'application/pdf' } });
+    return new Response('%PDF-fixture', {
+      headers: { 'Content-Type': 'application/pdf', 'X-ExamGuard-Receipt-Id': receiptId },
+    });
   });
   await assert.rejects(api.download({ copyId, downloadUrl: '//unexpected.test' + path }), /Lien de téléchargement invalide/);
   assert.equal(request.mock.callCount(), 0);
-  const pdf = await api.download({ copyId, downloadUrl: path });
-  assert.equal(await pdf.text(), '%PDF-fixture');
+  const downloaded = await api.download({ copyId, downloadUrl: path });
+  assert.equal(downloaded.receiptId, receiptId);
+  assert.equal(await downloaded.pdf.text(), '%PDF-fixture');
   assert.equal(request.mock.callCount(), 1);
+});
+
+test('keeps a successful PDF download when its receipt header is unavailable', async t => {
+  const api = createCopyApi('https://api.examguard.local', 'supcom', 'fixture-token');
+  const copyId = '34083efa-d78c-4458-9df7-33ca406ee8b2';
+  const path = '/api/t/supcom/exam-copies/' + copyId + '/download';
+  t.mock.method(globalThis, 'fetch', async () => new Response('%PDF-fixture', {
+    headers: { 'Content-Type': 'application/pdf' },
+  }));
+  const { pdf, receiptId } = await api.download({ copyId, downloadUrl: path });
+  assert.equal(receiptId, null);
+  assert.equal(await pdf.text(), '%PDF-fixture');
 });

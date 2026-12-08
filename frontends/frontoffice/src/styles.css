@@ -118,6 +118,8 @@ h1 {
 .notice { padding: .65rem .85rem; border-radius: .45rem; overflow-wrap: anywhere; }
 .notice.error { color: #83202e; background: #fbe9ec; }
 .notice.success { color: #17573b; background: #e3f3e9; }
+.receipt { margin-top: .45rem; }
+.receipt code { display: block; margin-top: .15rem; overflow-wrap: anywhere; }
 .sign-in .notice { margin-block: .9rem 0; }
 .loading { color: #475874; }
 @media (prefers-reduced-motion: reduce) {

@@ -3,7 +3,8 @@
 L'écran **Mes exemplaires** permet à un responsable d'examen de se connecter
 sur l'IAM, de retrouver ses exemplaires attribués et de télécharger son PDF.
 La liste indique la fenêtre de distribution, la disponibilité et le nombre
-de téléchargements restants. Elle se met à jour après un téléchargement.
+de téléchargements restants. Elle se met à jour après un téléchargement et
+affiche l'identifiant du reçu signé enregistré par l'API.
 
 ## Construction
 
@@ -48,5 +49,5 @@ se reconnecte.
 
 1. Publier un examen fictif pour deux responsables du même établissement.
 2. Ouvrir le frontoffice en HTTPS et se connecter avec l'un des deux comptes.
-3. Vérifier la présence de son exemplaire, télécharger le PDF et observer le quota.
+3. Télécharger son PDF et vérifier le nouveau quota et l'identifiant de reçu affiché.
 4. Se déconnecter et répéter avec l'autre compte pour vérifier le cloisonnement.

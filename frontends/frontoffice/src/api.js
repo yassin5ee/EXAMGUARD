@@ -48,7 +48,8 @@ export function createCopyApi(origin, tenant, accessToken) {
       if (response.headers.get('content-type')?.split(';', 1)[0].trim() !== 'application/pdf') {
         throw new Error('Le serveur a retourné un fichier inattendu.');
       }
-      return response.blob();
+      const receipt = response.headers.get('X-ExamGuard-Receipt-Id');
+      return { pdf: await response.blob(), receiptId: receipt && UUID.test(receipt) ? receipt : null };
     },
   };
 }
