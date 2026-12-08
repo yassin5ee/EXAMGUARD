@@ -96,6 +96,8 @@ class ClientRegistryTest {
                 enclair = supcom http://examguard.tr3m0x.me/callback
                 fragment = supcom https://examguard.tr3m0x.me/callback#jeton
                 boucle = supcom http://127.0.0.1:8443/callback
+                fauxlocal = supcom http://localhost.example/callback
+                avecutilisateur = supcom https://user@examguard.local/callback
                 sanslocataire = https://examguard.tr3m0x.me/callback
                 mauvaislocataire = LOCATAIRE_INVALIDE https://examguard.tr3m0x.me/callback
                 """, StandardCharsets.UTF_8);
@@ -108,6 +110,8 @@ class ClientRegistryTest {
         assertTrue(registry.findByClientId("fragment").isEmpty());
         // La boucle locale reste toleree pour le developpement de clients natifs.
         assertTrue(registry.findByClientId("boucle").isPresent());
+        assertTrue(registry.findByClientId("fauxlocal").isEmpty());
+        assertTrue(registry.findByClientId("avecutilisateur").isEmpty());
         // Sans locataire, ou avec un locataire mal forme : refuse, jamais rattache a un
         // etablissement par defaut.
         assertTrue(registry.findByClientId("sanslocataire").isEmpty());

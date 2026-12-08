@@ -105,7 +105,7 @@ public class AuthorizeResource {
             return redirectError(redirectUri, state, parameterError.get());
         }
         return html(Response.ok(LoginPage.render(clientId, redirectUri, state,
-                codeChallenge, codeChallengeMethod, null)));
+                codeChallenge, codeChallengeMethod, null)), URI.create(redirectUri));
     }
 
     /**
@@ -251,7 +251,7 @@ public class AuthorizeResource {
                                   String codeChallenge, String method) {
         return html(Response.status(Response.Status.UNAUTHORIZED)
                 .entity(LoginPage.render(clientId, redirectUri, state, codeChallenge, method,
-                        "Identifiant ou mot de passe incorrect.")));
+                        "Identifiant ou mot de passe incorrect.")), URI.create(redirectUri));
     }
 
     /** Erreur affichee sur place, sans redirection. */
@@ -259,7 +259,7 @@ public class AuthorizeResource {
         return html(Response.status(Response.Status.BAD_REQUEST)
                 .entity("<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\">"
                         + "<title>ExamGuard</title></head><body><h1>Demande invalide</h1><p>"
-                        + LoginPage.escape(message) + "</p></body></html>"));
+                        + LoginPage.escape(message) + "</p></body></html>"), null);
     }
 
     /** Erreur rendue au client par la redirection, {@code state} compris. */
@@ -271,18 +271,24 @@ public class AuthorizeResource {
                         + (state == null || state.isEmpty() ? "" : "&state=" + encode(state)))));
     }
 
-    private static Response html(Response.ResponseBuilder response) {
+    private static Response html(Response.ResponseBuilder response, URI registeredRedirect) {
         return noStore(response
                 .type(MediaType.TEXT_HTML + ";charset=UTF-8")
                 // Aucun script n'est servi par cette page : l'interdire ferme la porte a
                 // tout script injecte, et rend un XSS reflechi inexploitable.
-                .header("Content-Security-Policy",
-                        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+                .header("Content-Security-Policy", loginContentSecurityPolicy(registeredRedirect))
                 // Une page de connexion ne doit jamais etre encadree : ce serait du
                 // detournement de clic sur le formulaire d'identification.
                 .header("X-Frame-Options", "DENY")
                 .header("Referrer-Policy", "no-referrer")
                 .header("X-Content-Type-Options", "nosniff"));
+    }
+
+    static String loginContentSecurityPolicy(URI registeredRedirect) {
+        // Chromium applique form-action aussi a la redirection qui suit le POST.
+        String formAction = registeredRedirect == null ? "'none'" : "'self' "
+                + registeredRedirect.getScheme() + "://" + registeredRedirect.getRawAuthority();
+        return "default-src 'none'; style-src 'unsafe-inline'; form-action " + formAction + "; frame-ancestors 'none'";
     }
 
     private static Response noStore(Response.ResponseBuilder response) {

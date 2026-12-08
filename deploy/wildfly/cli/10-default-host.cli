@@ -99,3 +99,11 @@ else
     run-batch
 
 end-if
+
+# L'URI de retour OAuth charge le document de la SPA avec HTTP 200.
+if (outcome != success) of /subsystem=undertow/server=default-server/host=default-host/filter-ref=frontoffice-callback:read-resource
+    batch
+    /subsystem=undertow/configuration=filter/rewrite=frontoffice-callback:add(target="/index.html",redirect=false)
+    /subsystem=undertow/server=default-server/host=default-host/filter-ref=frontoffice-callback:add(predicate="path('/callback')")
+    run-batch
+end-if

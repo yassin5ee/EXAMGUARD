@@ -23,6 +23,10 @@ Un seul certificat couvre les quatre noms. Attention : un joker
 `*.examguard.tr3m0x.me` ne couvre **pas** `examguard.tr3m0x.me` lui-même — il faut
 soit cinq SAN explicites, soit le joker plus le nom nu.
 
+Construire le [frontoffice](../frontends/frontoffice/README.md) avant de lancer
+la recette locale. Le répertoire statique de développement est
+`frontends/frontoffice/dist`.
+
 ## Ordre d'exécution — non négociable
 
 `10-default-host.cli` est le **seul** script qui *définit* les filtres partagés

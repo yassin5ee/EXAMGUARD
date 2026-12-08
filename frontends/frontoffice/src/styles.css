@@ -1,0 +1,125 @@
+:root {
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  color: #14243d;
+  background: #f3f5f7;
+  font-synthesis: none;
+  line-height: 1.5;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; }
+h1, h2, h3, p, dl, dd { margin: 0; }
+p { overflow-wrap: anywhere; }
+
+.site-header {
+  color: #fff;
+  background: #14243d;
+  border-bottom: 4px solid #d69e40;
+}
+.header-inner, main {
+  max-width: 66rem;
+  padding-inline: clamp(1rem, 4vw, 3rem);
+  margin-inline: auto;
+}
+.header-inner {
+  min-height: 4.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+}
+.brand { display: flex; align-items: center; gap: .7rem; font-weight: 750; letter-spacing: -.02em; }
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  aspect-ratio: 1;
+  background: #ebbc65;
+  color: #14243d;
+  border-radius: .5rem;
+  font-size: .8rem;
+  letter-spacing: -.03em;
+}
+main { padding-block: clamp(2.25rem, 5vw, 4rem) 4rem; }
+.page-heading { margin-bottom: 2rem; }
+h1 {
+  font-size: clamp(2.2rem, 6vw, 3.5rem);
+  line-height: 1.05;
+  letter-spacing: -.055em;
+}
+.page-heading p, .sign-in > p { color: #475874; margin-top: .65rem; }
+
+.panel {
+  padding: clamp(1rem, 3vw, 1.65rem);
+  border: 1px solid #d8dfe8;
+  border-radius: .85rem;
+  background: #fff;
+  box-shadow: 0 4px 16px rgb(20 36 61 / .035);
+}
+.sign-in { max-width: 34rem; }
+.sign-in .button { margin-top: 1.25rem; }
+
+.button {
+  font: inherit;
+  font-weight: 650;
+  min-height: 2.65rem;
+  padding: .48rem .9rem;
+  border: 1px solid transparent;
+  border-radius: .45rem;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.primary { color: white; background: #203d68; }
+.primary:not(:disabled):hover { background: #142c51; }
+.secondary { color: #203d68; background: #fff; border-color: #b8c6d6; }
+.secondary:not(:disabled):hover { background: #e9eff5; }
+.button:focus-visible { outline: 3px solid #2b6daf; outline-offset: 3px; }
+.site-header .button:focus-visible { outline-color: #ebbc65; }
+.button:disabled { color: #4a5a71; background: #e7ebf0; border-color: #d8dfe8; cursor: default; }
+
+.list-toolbar, .copy-heading, .copy-footer, .pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem 1rem;
+}
+.list-toolbar { margin-bottom: 1rem; }
+.list-toolbar h2 { font-size: 1.25rem; letter-spacing: -.02em; }
+.copy-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .9rem; }
+.copy-heading { align-items: flex-start; }
+.copy-heading > div { min-width: 0; }
+.copy-heading h3 { font-size: 1.42rem; line-height: 1.2; overflow-wrap: anywhere; }
+.subject { color: #52617b; font-size: .9rem; font-weight: 600; margin-bottom: .15rem; }
+.availability {
+  border-radius: 2rem;
+  padding: .26rem .75rem;
+  font-size: .83rem;
+  font-weight: 700;
+  color: #3d4c63;
+  background: #e9edf3;
+}
+.availability.available { color: #17573b; background: #e3f3e9; }
+.availability.upcoming { color: #6c430b; background: #fff0ce; }
+.availability.revoked, .availability.download_limit { color: #8a2432; background: #fae8eb; }
+.copy-dates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: .8rem 1.3rem;
+  margin-block: 1.2rem;
+}
+.copy-dates dt { color: #475874; font-size: .83rem; font-weight: 650; }
+.copy-dates dd { margin-top: .2rem; font-size: .95rem; }
+.copy-footer { border-top: 1px solid #e5eaf0; padding-top: .95rem; }
+.copy-footer p { color: #475874; font-size: .92rem; }
+.pagination { justify-content: flex-end; margin-top: 1rem; }
+.notice, .loading { margin-bottom: 1rem; }
+.notice { padding: .65rem .85rem; border-radius: .45rem; overflow-wrap: anywhere; }
+.notice.error { color: #83202e; background: #fbe9ec; }
+.notice.success { color: #17573b; background: #e3f3e9; }
+.sign-in .notice { margin-block: .9rem 0; }
+.loading { color: #475874; }
+@media (prefers-reduced-motion: reduce) {
+  .button { transition: none; }
+}

@@ -128,3 +128,9 @@ et la recette sur les sujets de l’équipe restent à effectuer.
 Codex a assisté l'implémentation de la liste paginée des exemplaires attribués,
 des règles de disponibilité partagées avec le téléchargement, de l'index
 PostgreSQL et des tests de cloisonnement et de quota.
+
+## 10. Frontoffice des responsables d'examen
+
+Codex a assisté la réalisation de l'écran React, du retour OAuth avec PKCE,
+de l'intégration à la liste et au téléchargement, ainsi que de la construction
+CI et du routage WildFly.
