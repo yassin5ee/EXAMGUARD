@@ -62,7 +62,7 @@ if (outcome != success) of /subsystem=undertow/configuration=filter/response-hea
 
     /subsystem=undertow/configuration=filter/response-header="Access-Control-Allow-Methods":add(header-name="Access-Control-Allow-Methods",header-value="GET, POST, OPTIONS, HEAD, PUT, PATCH, DELETE")
     /subsystem=undertow/configuration=filter/response-header="Access-Control-Allow-Headers":add(header-name="Access-Control-Allow-Headers",header-value="accept, authorization, content-type, x-requested-with, if-match, if-none-match")
-    /subsystem=undertow/configuration=filter/response-header="Access-Control-Expose-Headers":add(header-name="Access-Control-Expose-Headers",header-value="strict-transport-security, content-security-policy, content-type, content-encoding, date, location, last-modified, etag, link")
+    /subsystem=undertow/configuration=filter/response-header="Access-Control-Expose-Headers":add(header-name="Access-Control-Expose-Headers",header-value="strict-transport-security, content-security-policy, content-type, content-encoding, date, location, last-modified, etag, link, X-ExamGuard-Receipt-Id")
     /subsystem=undertow/configuration=filter/response-header="Access-Control-Allow-Credentials":add(header-name="Access-Control-Allow-Credentials",header-value="true")
     /subsystem=undertow/configuration=filter/response-header="Access-Control-Max-Age":add(header-name="Access-Control-Max-Age",header-value="600")
 
@@ -90,6 +90,7 @@ else
     /subsystem=undertow/configuration=handler/file=welcome-content:write-attribute(name=path,value=$pathTo)
     /subsystem=undertow/server=default-server/host=default-host:write-attribute(name=alias,value=[$aliasTo])
     /subsystem=undertow/configuration=filter/error-page=spa-default-router:write-attribute(name=path,value=$spaPath)
+    /subsystem=undertow/configuration=filter/response-header="Access-Control-Expose-Headers":write-attribute(name=header-value,value="strict-transport-security, content-security-policy, content-type, content-encoding, date, location, last-modified, etag, link, X-ExamGuard-Receipt-Id")
     /subsystem=undertow/server=default-server/host=default-host/filter-ref=cors-allow-origin:write-attribute(name=predicate,value=$escaped)
     /subsystem=undertow/server=default-server/host=default-host/filter-ref="Access-Control-Allow-Methods":write-attribute(name=predicate,value=$escaped)
     /subsystem=undertow/server=default-server/host=default-host/filter-ref="Access-Control-Allow-Headers":write-attribute(name=predicate,value=$escaped)

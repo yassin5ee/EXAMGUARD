@@ -95,7 +95,7 @@ function ExamCopies({ accessToken, onExpired }) {
   const [view, setView] = useState(null);
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [confirmation, setConfirmation] = useState(null);
 
   const run = useCallback(async (action, work) => {
     if (activeRequest.current) return;
@@ -103,7 +103,7 @@ function ExamCopies({ accessToken, onExpired }) {
     activeRequest.current = controller;
     setBusy(action);
     setError('');
-    setNotice('');
+    setConfirmation(null);
     try {
       await work(controller.signal);
     } catch (failure) {
@@ -138,10 +138,10 @@ function ExamCopies({ accessToken, onExpired }) {
 
   function download(copy) {
     void run(copy.copyId, async signal => {
-      const pdf = await api.download(copy, signal);
+      const { pdf, receiptId } = await api.download(copy, signal);
       if (signal.aborted) return;
       savePdf(pdf, copy.copyId);
-      setNotice('Le téléchargement a été lancé.');
+      setConfirmation({ receiptId });
       setView(current => ({ ...current, copies: current.copies.map(item => {
         if (item.copyId !== copy.copyId) return item;
         const remainingDownloads = item.remainingDownloads - 1;
@@ -165,7 +165,13 @@ function ExamCopies({ accessToken, onExpired }) {
         disabled={busy !== null}>Actualiser</button>
     </div>
     {error && <p className="notice error" role="alert">{error}</p>}
-    {notice && <p className="notice success" role="status">{notice}</p>}
+    {confirmation && <div className="notice success" role="status">
+      <p>Le téléchargement a été lancé.</p>
+      {confirmation.receiptId && <p className="receipt">
+        <strong>Reçu de téléchargement</strong>
+        <code>{confirmation.receiptId}</code>
+      </p>}
+    </div>}
     {busy === 'list' && <p className="loading" role="status">Chargement des exemplaires…</p>}
     {view?.copies.length === 0 && <p className="panel">Aucun exemplaire publié ne vous est attribué sur cette page.</p>}
     {view && view.copies.length > 0 && <ul className="copy-list" aria-busy={busy === 'list'}>
