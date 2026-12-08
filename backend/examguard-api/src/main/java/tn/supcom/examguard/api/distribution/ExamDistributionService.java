@@ -45,6 +45,7 @@ public class ExamDistributionService {
     private static final String KEYSTORE_PROPERTY = "examguard.distribution.keystore";
     private static final String PASSWORD_ENV = "EXAMGUARD_DISTRIBUTION_KEYSTORE_PASSWORD";
     private static final int MAX_DOWNLOADS = 3;
+    private static final int MAX_COPY_PAGE_SIZE = 100;
     private static final int MAX_RECIPIENTS = 50;
     private static final int MAX_MATCHING_VERSIONS = 128;
     private static final Pattern USERNAME = Pattern.compile("[A-Za-z0-9_.@-]{1,128}");
@@ -182,6 +183,24 @@ public class ExamDistributionService {
         });
     }
 
+    public CopyPage listMyCopies(TenantId tenant, String recipient, int limit, UUID after) {
+        if (limit < 1 || limit > MAX_COPY_PAGE_SIZE) {
+            throw new DistributionException(400, "INVALID_PAGE_SIZE", "La limite doit etre comprise entre 1 et 100.");
+        }
+        return transaction(tx -> {
+            var rows = DistributionRepository.listAssignedCopies(tx.connection, tenant, recipient, limit + 1, after);
+            Instant listedAt = now();
+            List<CopySummary> copies = rows.stream().limit(limit).map(row -> {
+                var session = row.session();
+                return new CopySummary(row.copyId(), session.id(), session.title(), session.subject(), session.examAt(),
+                        session.opensAt(), session.closesAt(), availability(session, row.downloadCount(), listedAt),
+                        MAX_DOWNLOADS - row.downloadCount());
+            }).toList();
+            UUID nextCursor = rows.size() > limit ? copies.getLast().copyId() : null;
+            return new CopyPage(copies, nextCursor);
+        });
+    }
+
     public Download download(TenantId tenant, UUID copyId, String recipient) {
         DownloadDecision decision = transaction(tx -> {
             var candidate = DistributionRepository.lockDownload(tx.connection, tenant, copyId, recipient);
@@ -193,15 +212,15 @@ public class ExamDistributionService {
             var evidence = candidate.get().evidence();
             var copy = evidence.copy();
             Instant downloadedAt = now();
-            if (session.publishedAt() == null || session.revokedAt() != null
-                    || downloadedAt.isBefore(session.opensAt()) || !downloadedAt.isBefore(session.closesAt())) {
-                audit(tx, tenant, "DOWNLOAD_DENIED", recipient, copyId, "UNAVAILABLE");
-                return DownloadDecision.denied(notFound());
-            }
-            if (copy.downloadCount() >= MAX_DOWNLOADS) {
+            CopyAvailability status = availability(session, copy.downloadCount(), downloadedAt);
+            if (status == CopyAvailability.DOWNLOAD_LIMIT) {
                 audit(tx, tenant, "DOWNLOAD_DENIED", recipient, copyId, "LIMIT_REACHED");
                 return DownloadDecision.denied(new DistributionException(429, "DOWNLOAD_LIMIT",
                         "Limite de telechargement atteinte."));
+            }
+            if (status != CopyAvailability.AVAILABLE) {
+                audit(tx, tenant, "DOWNLOAD_DENIED", recipient, copyId, "UNAVAILABLE");
+                return DownloadDecision.denied(notFound());
             }
 
             byte[] pdf = tx.protection.read(tenant, copyId, copy.keyVersion());
@@ -219,6 +238,22 @@ public class ExamDistributionService {
             throw decision.error;
         }
         return decision.value;
+    }
+
+    private static CopyAvailability availability(DistributionRepository.Session session, int downloadCount, Instant at) {
+        if (session.publishedAt() == null) {
+            return CopyAvailability.UNPUBLISHED;
+        }
+        if (session.revokedAt() != null) {
+            return CopyAvailability.REVOKED;
+        }
+        if (at.isBefore(session.opensAt())) {
+            return CopyAvailability.UPCOMING;
+        }
+        if (!at.isBefore(session.closesAt())) {
+            return CopyAvailability.CLOSED;
+        }
+        return downloadCount >= MAX_DOWNLOADS ? CopyAvailability.DOWNLOAD_LIMIT : CopyAvailability.AVAILABLE;
     }
 
     public Verdict verify(TenantId tenant, UUID copyId, String auditor, byte[] candidate) {
@@ -563,6 +598,17 @@ public class ExamDistributionService {
     }
 
     public record PublishedCopy(UUID copyId, String recipientId) {
+    }
+
+    public record CopyPage(List<CopySummary> copies, UUID nextCursor) {
+    }
+
+    public record CopySummary(UUID copyId, UUID sessionId, String title, String subject, Instant examAt,
+                              Instant opensAt, Instant closesAt, CopyAvailability availability, int remainingDownloads) {
+    }
+
+    public enum CopyAvailability {
+        UNPUBLISHED, UPCOMING, AVAILABLE, CLOSED, REVOKED, DOWNLOAD_LIMIT
     }
 
     public record Download(byte[] pdf, UUID receiptId) {

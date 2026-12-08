@@ -20,11 +20,12 @@ CREATE DATABASE examguard;
 ```
 
 Depuis la racine du dépôt, appliquer les migrations dans l'ordre en tant que
-propriétaire. Sur une base de distribution existante, appliquer la migration `002`.
+propriétaire. Sur une base existante, appliquer uniquement les migrations manquantes.
 
 ```text
 psql -U postgres -d examguard -v ON_ERROR_STOP=1 -f deploy/db/001-exam-distribution.sql
 psql -U postgres -d examguard -v ON_ERROR_STOP=1 -f deploy/db/002-iam-accounts.sql
+psql -U postgres -d examguard -v ON_ERROR_STOP=1 -f deploy/db/003-exam-copy-recipient-index.sql
 ```
 
 Dans la base `examguard`, donner à chaque module les droits utilisés par ses requêtes.
@@ -124,6 +125,7 @@ Les chemins commencent par `/api/t/{tenant}`.
 | Déposer une version | `POST /exam-sessions/{sessionId}/versions` | Corps `application/pdf` |
 | Publier | `POST /exam-sessions/{sessionId}/publish` | JSON `{"recipientIds":["amal","sami"]}` |
 | Révoquer | `POST /exam-sessions/{sessionId}/revoke` | Jeton enseignant propriétaire |
+| Consulter mes exemplaires | `GET /exam-copies` | Jeton du responsable, paramètres facultatifs `limit` et `after` |
 | Télécharger | `GET /exam-copies/{copyId}/download` | Jeton du responsable destinataire |
 | Vérifier | `POST /exam-copies/verify?copyId={copyId}` | Corps `application/pdf`, jeton auditeur |
 | Identifier | `POST /exam-copies/identify` | Corps `application/pdf`, jeton auditeur |
@@ -133,6 +135,21 @@ Publier à partir d'un examen fictif et de deux responsables actifs du même
 inconnu, inactif, d'un autre rôle ou d'un autre établissement donne
 `400 INVALID_RECIPIENTS` et la session reste en brouillon. Corriger la liste et
 relancer la publication.
+
+Chaque responsable peut appeler `GET /exam-copies` pour retrouver ses exemplaires
+publiés dans son établissement. La réponse `copies` contient `copyId`, `sessionId`,
+`title`, `subject`, `examAt`, `opensAt`, `closesAt`, `availability`,
+`remainingDownloads` et le chemin relatif `downloadUrl`. Les dates sont en UTC.
+La disponibilité indique `UPCOMING`, `AVAILABLE`, `CLOSED`, `REVOKED` ou
+`DOWNLOAD_LIMIT`. Le quota restant est affiché même si la fenêtre n'est pas ouverte.
+La consultation conserve le quota. Le téléchargement contrôle à nouveau la
+disponibilité et les droits au moment de la requête.
+
+La liste est triée par date d'épreuve décroissante puis par `copyId` décroissant.
+`limit` est compris entre 1 et 100 et vaut 25 par défaut. Si la réponse contient
+`nextCursor`, le transmettre en `after` à la requête suivante. Un curseur inconnu
+ou hors du périmètre du responsable donne une liste vide. Un curseur mal formé
+ou une limite invalide donne HTTP 400.
 
 Pendant la fenêtre de distribution, le destinataire obtient son PDF et l'en-tête
 `X-ExamGuard-Receipt-Id`. Après redémarrage de WildFly avec les mêmes clés, le
@@ -144,4 +161,4 @@ identifiants. Une révocation ferme le téléchargement et conserve les preuves.
 Pour exécuter les tests PostgreSQL, lancer `mvnw verify` avec les propriétés
 `-Dexamguard.test.jdbcUrl=<URL JDBC>` et `-Dexamguard.iam.test.jdbcUrl=<URL JDBC>`.
 Définir les variables `EXAMGUARD_TEST_DB_USER` et `EXAMGUARD_TEST_DB_PASSWORD`
-pour une base de test distincte ayant reçu les deux migrations.
+pour une base de test distincte ayant reçu les migrations.

@@ -460,6 +460,7 @@ rubrique est le résultat attendu, non un défaut.
 | ✅ | **Multi-établissement** — cloisonnement porté par le pied du jeton, imposé par le compilateur, clés de marquage dérivées par établissement |
 | ✅ | **Distribution persistante** — sessions, versions, exemplaires, quotas et reçus signés sur PostgreSQL. Les PDF chiffrés et les clés versionnées permettent de vérifier les exemplaires après redémarrage. [Configuration et parcours local](deploy/db/README.md) |
 | ✅ | **Annuaire PostgreSQL** — l'IAM lit les comptes persistants via un DataSource dédié. La publication valide la liste des responsables actifs dans le même établissement. [Configuration et parcours local](deploy/db/README.md) |
+| ✅ | **Consultation des exemplaires (F-07, responsable)** — le responsable peut lister ses exemplaires publiés, connaître leur disponibilité et retrouver leur lien de téléchargement. [API et pagination](deploy/db/README.md#parcours-à-vérifier) |
 | 🔜 | `credential-store` Elytron (ES-CRY-03), pour que les clés ne transitent plus par des propriétés système |
 | 🔜 | Détection de réutilisation des jetons de rafraîchissement, registre de révocation, second facteur TOTP |
 | 🔜 | `Content-Security-Policy` (ES-INT-04), `max-post-size` / `read-timeout` (ES-DSP-02) |

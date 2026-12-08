@@ -122,3 +122,9 @@ son insertion dans le PDF, l’extraction côté auditeur et les tests. Les choi
 d’encodage, vecteurs indépendants, résultats et limites sont consignés dans
 [SEAL.md](backend/examguard-marking/SEAL.md). La revue croisée du protocole
 et la recette sur les sujets de l’équipe restent à effectuer.
+
+## 9. Consultation des exemplaires par le responsable (F-07)
+
+Codex a assisté l'implémentation de la liste paginée des exemplaires attribués,
+des règles de disponibilité partagées avec le téléchargement, de l'index
+PostgreSQL et des tests de cloisonnement et de quota.
