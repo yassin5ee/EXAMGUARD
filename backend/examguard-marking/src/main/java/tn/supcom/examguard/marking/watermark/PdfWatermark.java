@@ -48,39 +48,19 @@ public final class PdfWatermark {
 
     public static byte[] embed(byte[] pdf, SecretKey markingKey, UUID examId, byte[] sealPng)
             throws IOException, GeneralSecurityException {
+        return prepare(markingKey, examId).embed(pdf, sealPng);
+    }
+
+    public static Prepared prepare(SecretKey markingKey, UUID examId) throws IOException, GeneralSecurityException {
         BufferedImage marked = ExamWatermark.embed(institutionalBanner(), markingKey, examId);
-        long expected = WatermarkCode.derive(markingKey, examId);
-        try (PDDocument document = load(pdf); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            if (!document.getSignatureDictionaries().isEmpty()) {
-                throw new IOException("Signed input PDF cannot be modified");
-            }
-            PDImageXObject header = losslessGray(document, marked);
-            PDImageXObject footer = losslessGray(document, footerImage());
-            var seal = sealPng == null ? null : LosslessFactory.createFromImage(document,
-                    PngSeal.read(sealPng).orElseThrow(() -> new IOException("Invalid seal PNG")));
-            int remaining = document.getNumberOfPages();
-            for (PDPage page : document.getPages()) {
-                addMargins(document, page, header, footer, --remaining == 0 ? seal : null);
-            }
-            document.save(output);
-            byte[] result = output.toByteArray();
-            // Read the real serialized lossless image, not the in-memory encoder output.
-            try (PDDocument saved = load(result)) {
-                Map<Object, Optional<ExamWatermark.Detection>> cache = new HashMap<>();
-                for (PDPage page : saved.getPages()) {
-                    if (detectPage(page, markingKey, cache).filter(d -> d.code() == expected).isEmpty()) {
-                        throw new IOException("Serialized page watermark verification failed");
-                    }
-                }
-            }
-            return result;
-        }
+        return new Prepared(markingKey, WatermarkCode.derive(markingKey, examId),
+                compressGray(marked), compressGray(footerImage()));
     }
 
     // LosslessFactory's grayscale path converts samples through getRGB(), applying
     // a gamma conversion that can destroy small QIM changes. Encode DeviceGray samples
     // directly with FlateDecode instead.
-    private static PDImageXObject losslessGray(PDDocument document, BufferedImage image) throws IOException {
+    private static GrayImage compressGray(BufferedImage image) throws IOException {
         var compressed = new ByteArrayOutputStream();
         try (var deflater = new DeflaterOutputStream(compressed)) {
             for (int y = 0; y < image.getHeight(); y++) {
@@ -89,8 +69,7 @@ public final class PdfWatermark {
                 }
             }
         }
-        return new PDImageXObject(document, new ByteArrayInputStream(compressed.toByteArray()),
-                COSName.FLATE_DECODE, image.getWidth(), image.getHeight(), 8, PDDeviceGray.INSTANCE);
+        return new GrayImage(image.getWidth(), image.getHeight(), compressed.toByteArray());
     }
 
     /** A recovered code is an exam-level clue only. Conflicting page codes cause abstention. */
@@ -254,5 +233,58 @@ public final class PdfWatermark {
             throw new IOException("Expected an unencrypted PDF with 1 to 50 pages");
         }
         return document;
+    }
+
+    /** Session images shared as encoded bytes, with fresh PDFBox objects for each output PDF. */
+    public static final class Prepared {
+        private final SecretKey markingKey;
+        private final long expected;
+        private final GrayImage header;
+        private final GrayImage footer;
+
+        private Prepared(SecretKey markingKey, long expected, GrayImage header, GrayImage footer) {
+            this.markingKey = markingKey;
+            this.expected = expected;
+            this.header = header;
+            this.footer = footer;
+        }
+
+        public byte[] embed(byte[] pdf, byte[] sealPng) throws IOException, GeneralSecurityException {
+            try (PDDocument document = load(pdf); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                if (!document.getSignatureDictionaries().isEmpty()) {
+                    throw new IOException("Signed input PDF cannot be modified");
+                }
+                PDImageXObject headerImage = header.inDocument(document);
+                PDImageXObject footerImage = footer.inDocument(document);
+                var seal = sealPng == null ? null : LosslessFactory.createFromImage(document,
+                        PngSeal.read(sealPng).orElseThrow(() -> new IOException("Invalid seal PNG")));
+                int remaining = document.getNumberOfPages();
+                for (PDPage page : document.getPages()) {
+                    addMargins(document, page, headerImage, footerImage, --remaining == 0 ? seal : null);
+                }
+                document.save(output);
+                byte[] result = output.toByteArray();
+                verifySerializedWatermark(result);
+                return result;
+            }
+        }
+
+        private void verifySerializedWatermark(byte[] pdf) throws IOException, GeneralSecurityException {
+            try (PDDocument saved = load(pdf)) {
+                Map<Object, Optional<ExamWatermark.Detection>> cache = new HashMap<>();
+                for (PDPage page : saved.getPages()) {
+                    if (detectPage(page, markingKey, cache).filter(d -> d.code() == expected).isEmpty()) {
+                        throw new IOException("Serialized page watermark verification failed");
+                    }
+                }
+            }
+        }
+    }
+
+    private record GrayImage(int width, int height, byte[] compressed) {
+        private PDImageXObject inDocument(PDDocument document) throws IOException {
+            return new PDImageXObject(document, new ByteArrayInputStream(compressed),
+                    COSName.FLATE_DECODE, width, height, 8, PDDeviceGray.INSTANCE);
+        }
     }
 }
