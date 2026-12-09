@@ -1,6 +1,7 @@
 const CALLBACK_PATH = '/callback';
 const PENDING_KEY = 'examguard.frontoffice.sign-in';
 const PENDING_LIFETIME_MS = 10 * 60 * 1000;
+export const TEACHER_ROLE = 'ENSEIGNANT';
 const OFFICER_ROLE = 'RESPONSABLE_EXAMEN';
 const INVALID_CALLBACK = 'Cette tentative de connexion est invalide ou a expiré. Reconnectez-vous.';
 
@@ -143,8 +144,8 @@ export async function completeSignIn(settings) {
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
     throw new Error('La réponse de connexion est invalide. Réessayez.');
   }
-  if (token.tenant !== config.tenant || token.role !== OFFICER_ROLE) {
-    throw new Error('Cet espace est réservé aux responsables d’examen de cet établissement.');
+  if (token.tenant !== config.tenant || ![TEACHER_ROLE, OFFICER_ROLE].includes(token.role)) {
+    throw new Error('Cet espace est réservé aux enseignants et responsables d’examen de cet établissement.');
   }
-  return { accessToken: token.access_token, expiresAt };
+  return { accessToken: token.access_token, expiresAt, role: token.role };
 }

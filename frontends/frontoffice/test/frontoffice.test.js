@@ -48,10 +48,31 @@ test('exchanges the callback once with the original verifier and clears browser 
   });
   const session = await completeSignIn(settings);
   assert.equal(session.accessToken, 'fixture-token');
+  assert.equal(session.role, 'RESPONSABLE_EXAMEN');
   assert.ok(session.expiresAt > Date.now());
   assert.equal(await completeSignIn(settings), null);
   assert.equal(exchange.mock.callCount(), 1);
   assert.equal(saved.size, 0);
+});
+
+test('signs teachers in and rejects other roles or institutions', async t => {
+  const { location, redirects } = useSignInTab(t);
+  let account = { role: 'ENSEIGNANT', tenant: 'supcom' };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    access_token: 'fixture-token', token_type: 'Bearer', expires_in: 60, ...account,
+  }));
+
+  async function signIn() {
+    await beginSignIn(settings);
+    location.href = origin + '/callback?code=fixture-code&state=' + redirects.at(-1).searchParams.get('state');
+    return completeSignIn(settings);
+  }
+
+  assert.equal((await signIn()).role, 'ENSEIGNANT');
+  account = { role: 'AUDITEUR', tenant: 'supcom' };
+  await assert.rejects(signIn(), /réservé aux enseignants et responsables/);
+  account = { role: 'ENSEIGNANT', tenant: 'enit' };
+  await assert.rejects(signIn(), /réservé aux enseignants et responsables/);
 });
 
 test('rejects an OAuth callback with mismatched state before contacting IAM', async t => {

@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { beginSignIn, completeSignIn } from './auth.js';
+import { beginSignIn, completeSignIn, TEACHER_ROLE } from './auth.js';
 import { ApiError, createCopyApi, savePdf } from './api.js';
+import { TeacherPublication } from './TeacherPublication.jsx';
 import './styles.css';
 
 const tenant = import.meta.env.VITE_EXAMGUARD_TENANT || 'supcom';
@@ -34,7 +35,7 @@ function App() {
     setAuthMessage(message);
   }, []);
   const expireSession = useCallback(() => {
-    endSession('Votre session a expiré. Reconnectez-vous pour consulter vos exemplaires.');
+    endSession('Votre session a expiré. Reconnectez-vous pour accéder à votre espace.');
   }, [endSession]);
 
   useEffect(() => {
@@ -63,6 +64,8 @@ function App() {
     }
   }
 
+  const isTeacher = session?.role === TEACHER_ROLE;
+
   return <>
     <header className="site-header">
       <div className="header-inner">
@@ -72,19 +75,20 @@ function App() {
     </header>
     <main>
       <div className="page-heading">
-        <h1>Mes exemplaires</h1>
-        <p>Retrouvez les sujets d’examen qui vous ont été attribués.</p>
+        <h1>{session ? (isTeacher ? 'Publier un examen' : 'Mes exemplaires') : 'Espace examens'}</h1>
+        {session && !isTeacher && <p>Retrouvez les sujets d’examen qui vous ont été attribués.</p>}
       </div>
-      {checking ? <p className="panel" role="status">Vérification de la connexion…</p> :
-        session ? <ExamCopies accessToken={session.accessToken} onExpired={expireSession} /> :
-          <section className="panel sign-in" aria-labelledby="sign-in-title">
-            <h2 id="sign-in-title">Accéder à mes exemplaires</h2>
-            <p>Connectez-vous avec votre compte de responsable d’examen.</p>
-            {authMessage && <p className="notice error" role="alert">{authMessage}</p>}
-            <button type="button" className="button primary" onClick={startSignIn} disabled={redirecting}>
-              {redirecting ? 'Connexion…' : 'Se connecter'}
-            </button>
-          </section>}
+      {checking && <p className="panel" role="status">Vérification de la connexion…</p>}
+      {!checking && !session && <section className="panel sign-in" aria-label="Connexion">
+        <p>Connectez-vous avec votre compte d’enseignant ou de responsable d’examen.</p>
+        {authMessage && <p className="notice error" role="alert">{authMessage}</p>}
+        <button type="button" className="button primary" onClick={startSignIn} disabled={redirecting}>
+          {redirecting ? 'Connexion…' : 'Se connecter'}
+        </button>
+      </section>}
+      {session && (isTeacher
+        ? <TeacherPublication origin={apiOrigin} tenant={tenant} accessToken={session.accessToken} onExpired={expireSession} />
+        : <ExamCopies accessToken={session.accessToken} onExpired={expireSession} />)}
     </main>
   </>;
 }
