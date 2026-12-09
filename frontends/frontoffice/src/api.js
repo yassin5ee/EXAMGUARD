@@ -1,24 +1,31 @@
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const STATUSES = new Set(['AVAILABLE', 'UPCOMING', 'CLOSED', 'REVOKED', 'DOWNLOAD_LIMIT']);
+const RECIPIENT_ID = /^[A-Za-z0-9_.@-]{1,128}$/;
+const SHA256 = /^[0-9a-f]{64}$/;
 
 export class ApiError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code) {
     super(message);
     this.status = status;
+    this.code = code;
   }
+}
+
+function authenticatedFetch(url, accessToken, { accept = 'application/json', headers, ...options }) {
+  return fetch(url, {
+    ...options,
+    headers: { ...headers, Accept: accept, Authorization: 'Bearer ' + accessToken },
+    credentials: 'omit',
+    cache: 'no-store',
+    redirect: 'error',
+  });
 }
 
 export function createCopyApi(origin, tenant, accessToken) {
   const collection = new URL('/api/t/' + encodeURIComponent(tenant) + '/exam-copies', origin);
 
   async function request(url, accept, signal) {
-    const response = await fetch(url, {
-      headers: { Accept: accept, Authorization: 'Bearer ' + accessToken },
-      credentials: 'omit',
-      cache: 'no-store',
-      redirect: 'error',
-      signal,
-    });
+    const response = await authenticatedFetch(url, accessToken, { accept, signal });
     if (!response.ok) {
       throw new ApiError(response.status, 'La demande a échoué.');
     }
@@ -52,6 +59,77 @@ export function createCopyApi(origin, tenant, accessToken) {
       return { pdf: await response.blob(), receiptId: receipt && UUID.test(receipt) ? receipt : null };
     },
   };
+}
+
+export function createExamSessionApi(origin, tenant, accessToken) {
+  const collection = new URL('/api/t/' + encodeURIComponent(tenant) + '/exam-sessions', origin);
+
+  function actionUrl(sessionId, action) {
+    if (!isUuid(sessionId)) throw new Error('Identifiant de session invalide.');
+    return new URL(collection.pathname + '/' + sessionId + '/' + action, collection);
+  }
+
+  async function post(url, contentType, body, signal) {
+    const response = await authenticatedFetch(url, accessToken, {
+      method: 'POST',
+      headers: { 'Content-Type': contentType },
+      body,
+      signal,
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      const code = typeof data?.error === 'string' ? data.error : undefined;
+      throw new ApiError(response.status, 'La demande a échoué.', code);
+    }
+    return data;
+  }
+
+  return {
+    async create(details, signal) {
+      const data = await post(collection, 'application/json', JSON.stringify(details), signal);
+      if (!isUuid(data?.sessionId)) throw new Error('Réponse de création invalide.');
+      return { sessionId: data.sessionId };
+    },
+
+    async upload(sessionId, pdf, signal) {
+      const data = await post(actionUrl(sessionId, 'versions'), 'application/pdf', pdf, signal);
+      if (data?.sessionId !== sessionId || !isUuid(data.versionId)
+          || !Number.isSafeInteger(data.number) || data.number < 1
+          || typeof data.originalSha256 !== 'string' || !SHA256.test(data.originalSha256)) {
+        throw new Error('Réponse de dépôt invalide.');
+      }
+    },
+
+    async publish(sessionId, recipientIds, signal) {
+      const url = actionUrl(sessionId, 'publish');
+      if (!Array.isArray(recipientIds) || recipientIds.length < 1 || recipientIds.length > 50) {
+        throw new Error('Identifiants destinataires invalides.');
+      }
+      const expectedRecipients = new Set(recipientIds);
+      if (expectedRecipients.size !== recipientIds.length
+          || [...expectedRecipients].some(id => typeof id !== 'string' || !RECIPIENT_ID.test(id))) {
+        throw new Error('Identifiants destinataires invalides.');
+      }
+
+      const data = await post(url, 'application/json', JSON.stringify({ recipientIds }), signal);
+      if (data?.sessionId !== sessionId || !Array.isArray(data.copies) || data.copies.length !== expectedRecipients.size) {
+        throw new Error('Réponse de publication invalide.');
+      }
+      const copyIds = new Set();
+      const copies = data.copies.map(copy => {
+        if (!isUuid(copy?.copyId) || copyIds.has(copy.copyId) || !expectedRecipients.delete(copy.recipientId)) {
+          throw new Error('Réponse de publication invalide.');
+        }
+        copyIds.add(copy.copyId);
+        return { copyId: copy.copyId, recipientId: copy.recipientId };
+      });
+      return { sessionId, copies };
+    },
+  };
+}
+
+function isUuid(value) {
+  return typeof value === 'string' && UUID.test(value);
 }
 
 function isCopy(copy) {
