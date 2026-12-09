@@ -36,16 +36,56 @@ public final class ExamPdfInput {
     }
 
     public static void validateSource(byte[] pdf) {
-        if (pdf.length < 5 || pdf[0] != '%' || pdf[1] != 'P' || pdf[2] != 'D' || pdf[3] != 'F' || pdf[4] != '-') {
-            throw new BadRequestException("Signature PDF manquante");
+        try (PDDocument document = loadWithHeader(pdf)) {
+            validateSource(document);
+        } catch (IOException e) {
+            throw new BadRequestException("PDF illisible ou chiffre");
         }
-        try (PDDocument document = Loader.loadPDF(pdf)) {
-            int pages = document.getNumberOfPages();
-            if (document.isEncrypted() || pages < 1 || pages > MAX_PAGES) {
-                throw new BadRequestException("Un PDF non chiffre de 1 a 50 pages est requis");
+    }
+
+    public static Source readSource(InputStream body) {
+        byte[] pdf = read(body);
+        try (PDDocument document = loadWithHeader(pdf)) {
+            validateSource(document);
+            try {
+                return new Source(pdf, PdfFingerprint.normalizedTextSha256(document));
+            } catch (IOException e) {
+                throw new WebApplicationException("Le sujet ne peut pas etre marque.", e, 422);
             }
         } catch (IOException e) {
             throw new BadRequestException("PDF illisible ou chiffre");
+        }
+    }
+
+    private static PDDocument loadWithHeader(byte[] pdf) throws IOException {
+        if (pdf.length < 5 || pdf[0] != '%' || pdf[1] != 'P' || pdf[2] != 'D' || pdf[3] != 'F' || pdf[4] != '-') {
+            throw new BadRequestException("Signature PDF manquante");
+        }
+        return Loader.loadPDF(pdf);
+    }
+
+    private static void validateSource(PDDocument document) {
+        int pages = document.getNumberOfPages();
+        if (document.isEncrypted() || pages < 1 || pages > MAX_PAGES) {
+            throw new BadRequestException("Un PDF non chiffre de 1 a 50 pages est requis");
+        }
+    }
+
+    public static final class Source {
+        private final byte[] bytes;
+        private final String textSha256;
+
+        private Source(byte[] bytes, String textSha256) {
+            this.bytes = bytes;
+            this.textSha256 = textSha256;
+        }
+
+        public byte[] bytes() {
+            return bytes;
+        }
+
+        public String textSha256() {
+            return textSha256;
         }
     }
 }
