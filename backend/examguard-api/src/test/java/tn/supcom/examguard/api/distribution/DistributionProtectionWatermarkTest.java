@@ -14,6 +14,8 @@ import tn.supcom.examguard.marking.watermark.WatermarkCode;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -33,22 +35,27 @@ class DistributionProtectionWatermarkTest {
         createKey(keystore, password, "-genkeypair", "-keyalg", "Ed25519", "-dname", "CN=ExamGuard Test",
                 "-alias", "examguard-proof-v1");
 
+        var tenant = TenantId.of("supcom");
+        var session = UUID.randomUUID();
+        var version = UUID.randomUUID();
+        byte[] source = sample();
+        String sourceSha256 = DistributionProtection.sha256(source);
         var legacy = new DistributionProtection(workDir.resolve("documents"), keystore, password.toCharArray(), 1);
-        var unavailable = assertThrows(DistributionException.class, () -> legacy.mark(TenantId.of("supcom"),
-                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), sample(), java.time.Instant.now()));
+        var unavailable = assertThrows(DistributionException.class,
+                () -> legacy.prepareMarking(tenant, session, version, source, sourceSha256));
         assertEquals(503, unavailable.status());
+        assertEquals("SEAL_UNAVAILABLE", unavailable.code());
 
         createKey(keystore, password, "-genkeypair", "-keyalg", "Ed25519", "-dname", "CN=Manifest Test",
                 "-alias", "examguard-manifest-v1");
         var protection = new DistributionProtection(workDir.resolve("documents"), keystore, password.toCharArray(), 1);
-        var tenant = TenantId.of("supcom");
-        var session = UUID.randomUUID();
-        var version = UUID.randomUUID();
         var copy1 = UUID.randomUUID();
         var copy2 = UUID.randomUUID();
-        byte[] source = sample();
-        byte[] a = protection.mark(tenant, session, version, copy1, source, java.time.Instant.now());
-        byte[] b = protection.mark(tenant, session, version, copy2, source, java.time.Instant.now());
+        assertThrows(GeneralSecurityException.class,
+                () -> protection.prepareMarking(tenant, session, version, source, "0".repeat(64)));
+        var marker = protection.prepareMarking(tenant, session, version, source, sourceSha256);
+        byte[] a = marker.mark(copy1, Instant.now());
+        byte[] b = marker.mark(copy2, Instant.now());
         var key = protection.markingKey(tenant, 1);
         assertEquals(WatermarkCode.derive(key, session), PdfWatermark.detect(a, key).orElseThrow().code());
         assertEquals(PdfWatermark.detect(a, key).orElseThrow().code(), PdfWatermark.detect(b, key).orElseThrow().code());
@@ -61,12 +68,12 @@ class DistributionProtectionWatermarkTest {
 
         // Watermark and proof survive a restart with the persisted key version.
         String hash = DistributionProtection.sha256(a);
-        byte[] signature = protection.signCopy(tenant, version, copy1, "amal", DistributionProtection.sha256(source), hash);
+        byte[] signature = protection.signCopy(tenant, version, copy1, "amal", sourceSha256, hash);
         protection.write(tenant, copy1, a);
         var restarted = new DistributionProtection(workDir.resolve("documents"), keystore, password.toCharArray(), 1);
         byte[] recovered = restarted.read(tenant, copy1, 1);
         assertArrayEquals(a, recovered);
-        assertTrue(restarted.verifyCopy(tenant, version, copy1, "amal", DistributionProtection.sha256(source), hash, 1, signature));
+        assertTrue(restarted.verifyCopy(tenant, version, copy1, "amal", sourceSha256, hash, 1, signature));
         assertEquals(WatermarkCode.derive(key, session),
                 PdfWatermark.detect(recovered, restarted.markingKey(tenant, 1)).orElseThrow().code());
     }

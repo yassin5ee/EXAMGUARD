@@ -135,15 +135,18 @@ public class ExamDistributionService {
             }
 
             byte[] original = tx.protection.read(tenant, source.id(), source.keyVersion());
-            if (!source.sha256().equals(DistributionProtection.sha256(original))) {
-                throw new GeneralSecurityException("Original PDF integrity check failed");
+            DistributionProtection.CopyMarker marker;
+            try {
+                marker = tx.protection.prepareMarking(tenant, sessionId, source.id(), original, source.sha256());
+            } catch (IOException e) {
+                throw unmarkable();
             }
             List<PublishedCopy> copies = new ArrayList<>(recipients.size());
             for (String recipient : recipients) {
                 UUID copyId = UUID.randomUUID();
                 byte[] marked;
                 try {
-                    marked = tx.protection.mark(tenant, sessionId, source.id(), copyId, original, now());
+                    marked = marker.mark(copyId, now());
                 } catch (IOException e) {
                     throw unmarkable();
                 }

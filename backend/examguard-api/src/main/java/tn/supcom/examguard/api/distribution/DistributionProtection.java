@@ -117,26 +117,32 @@ final class DistributionProtection {
         Files.deleteIfExists(path(id));
     }
 
-    byte[] mark(TenantId tenant, UUID sessionId, UUID versionId, UUID copyId, byte[] source, Instant issuedAt)
+    CopyMarker prepareMarking(TenantId tenant, UUID sessionId, UUID versionId, byte[] source, String sourceSha256)
             throws GeneralSecurityException, IOException {
+        if (!sourceSha256.equals(sha256(source))) {
+            throw new GeneralSecurityException("Original PDF integrity check failed");
+        }
         KeyPair signing = keys(currentVersion).manifest();
         if (signing == null) {
             throw new DistributionException(503, "SEAL_UNAVAILABLE", "Service de scellement indisponible.");
         }
-        long code = fingerprint(tenant, versionId, copyId, currentVersion);
-        byte[] personalized = PdfFingerprint.embed(source, code);
-        var key = markingKey(tenant, currentVersion);
-        var manifest = new SealManifest(sessionId, copyId, code >>> 16, issuedAt.getEpochSecond(), sha256(source));
-        var seal = PngSeal.embed(SealArtwork.create(), manifest, key, signing.getPrivate());
-        byte[] marked = PdfWatermark.embed(personalized, key, sessionId, PngSeal.encode(seal));
-        var recovered = PdfSeal.extract(marked).orElseThrow(() -> new IOException("Missing serialized seal"));
-        if (PngSeal.extract(recovered, key, signing.getPublic(), sessionId, copyId).filter(manifest::equals).isEmpty()) {
-            throw new IOException("Serialized seal verification failed");
-        }
-        if (PdfFingerprint.detect(source, marked).filter(d -> d.code() == code).isEmpty()) {
-            throw new IOException("Watermark did not preserve the recipient fingerprint");
-        }
-        return marked;
+        SecretKey key = markingKey(tenant, currentVersion);
+        PdfWatermark.Prepared watermark = PdfWatermark.prepare(key, sessionId);
+        return (copyId, issuedAt) -> {
+            long code = FingerprintCode.derive(key, versionId, copyId);
+            byte[] personalized = PdfFingerprint.embed(source, code);
+            var manifest = new SealManifest(sessionId, copyId, code >>> 16, issuedAt.getEpochSecond(), sourceSha256);
+            var seal = PngSeal.embed(SealArtwork.create(), manifest, key, signing.getPrivate());
+            byte[] marked = watermark.embed(personalized, PngSeal.encode(seal));
+            var recovered = PdfSeal.extract(marked).orElseThrow(() -> new IOException("Missing serialized seal"));
+            if (PngSeal.extract(recovered, key, signing.getPublic(), sessionId, copyId).filter(manifest::equals).isEmpty()) {
+                throw new IOException("Serialized seal verification failed");
+            }
+            if (PdfFingerprint.detect(source, marked).filter(d -> d.code() == code).isEmpty()) {
+                throw new IOException("Watermark did not preserve the recipient fingerprint");
+            }
+            return marked;
+        };
     }
 
     Optional<SealManifest> manifest(TenantId tenant, DistributionRepository.Copy copy, BufferedImage seal)
@@ -318,6 +324,11 @@ final class DistributionProtection {
 
     private static byte[] utf8(String value) {
         return value.getBytes(StandardCharsets.UTF_8);
+    }
+
+    @FunctionalInterface
+    interface CopyMarker {
+        byte[] mark(UUID copyId, Instant issuedAt) throws GeneralSecurityException, IOException;
     }
 
     private record Keys(SecretKey master, PrivateKey privateKey, PublicKey publicKey, KeyPair manifest) {
