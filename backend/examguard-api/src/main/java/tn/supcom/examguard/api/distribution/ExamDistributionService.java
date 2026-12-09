@@ -4,6 +4,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import tn.supcom.examguard.api.copies.ExamCopyStore.Evidence;
 import tn.supcom.examguard.api.copies.ExamCopyStore.Identification;
 import tn.supcom.examguard.api.copies.ExamCopyStore.Verdict;
+import tn.supcom.examguard.api.copies.ExamPdfInput;
 import tn.supcom.examguard.domain.TenantId;
 import tn.supcom.examguard.marking.fingerprint.PdfFingerprint;
 import tn.supcom.examguard.marking.seal.PdfSeal;
@@ -89,9 +90,8 @@ public class ExamDistributionService {
                 .orElseThrow(ExamDistributionService::notFound));
     }
 
-    DistributionRepository.Version upload(TenantId tenant, String teacher, UUID sessionId, byte[] pdf) {
-        String originalHash = DistributionProtection.sha256(pdf);
-        String textHash = PdfFingerprint.textSha256(pdf).orElseThrow(ExamDistributionService::unmarkable);
+    DistributionRepository.Version upload(TenantId tenant, String teacher, UUID sessionId, ExamPdfInput.Source source) {
+        String originalHash = DistributionProtection.sha256(source.bytes());
         return transaction(tx -> {
             var session = lockSession(tx, tenant, teacher, sessionId);
             if (session.publishedAt() != null) {
@@ -104,8 +104,8 @@ public class ExamDistributionService {
             }
             int number = previous.map(value -> value.number() + 1).orElse(1);
             var version = new DistributionRepository.Version(UUID.randomUUID(), sessionId, number,
-                    originalHash, textHash, tx.protection.currentVersion());
-            tx.stage(tenant, version.id(), pdf);
+                    originalHash, source.textSha256(), tx.protection.currentVersion());
+            tx.stage(tenant, version.id(), source.bytes());
             DistributionRepository.insertVersion(tx.connection, tenant, version);
             audit(tx, tenant, "SOURCE_UPLOADED", teacher, version.id(), "OK");
             return version;

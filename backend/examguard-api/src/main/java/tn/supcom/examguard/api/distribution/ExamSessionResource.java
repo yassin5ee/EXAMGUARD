@@ -220,19 +220,16 @@ public class ExamSessionResource {
         return List.copyOf(ids);
     }
 
-    private static byte[] readSourcePdf(InputStream body) {
+    private static ExamPdfInput.Source readSourcePdf(InputStream body) {
         try {
-            byte[] pdf = ExamPdfInput.read(body);
-            ExamPdfInput.validateSource(pdf);
-            return pdf;
+            return ExamPdfInput.readSource(body);
         } catch (WebApplicationException e) {
-            if (e.getResponse().getStatus() == 413) {
-                throw new DistributionException(413, "PDF_TOO_LARGE", "Document de plus de 20 Mio.", e);
-            }
-            if (e.getResponse().getStatus() == 400) {
-                throw new DistributionException(400, "INVALID_PDF", "Un PDF non chiffre de 1 a 50 pages est requis.", e);
-            }
-            throw e;
+            throw switch (e.getResponse().getStatus()) {
+                case 413 -> new DistributionException(413, "PDF_TOO_LARGE", "Document de plus de 20 Mio.", e);
+                case 400 -> new DistributionException(400, "INVALID_PDF", "Un PDF non chiffre de 1 a 50 pages est requis.", e);
+                case 422 -> new DistributionException(422, "PDF_NOT_MARKABLE", "Le sujet ne peut pas etre marque.", e);
+                default -> e;
+            };
         }
     }
 

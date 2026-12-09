@@ -287,10 +287,15 @@ public final class PdfFingerprint {
     /** Same normalized text digest as detection, for narrowing a stored-source search. */
     public static Optional<String> textSha256(byte[] pdf) {
         try (PDDocument document = load(pdf)) {
-            return Optional.of(HexFormat.of().formatHex(normalizedTextHash(document)));
+            return Optional.of(normalizedTextSha256(document));
         } catch (IOException e) {
             return Optional.empty();
         }
+    }
+
+    /** Computes the text digest of an already validated document owned by the caller. */
+    public static String normalizedTextSha256(PDDocument document) throws IOException {
+        return HexFormat.of().formatHex(normalizedTextHash(document));
     }
 
     private static byte[] normalizedTextHash(PDDocument document) throws IOException {

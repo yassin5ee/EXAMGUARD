@@ -16,15 +16,18 @@ import org.postgresql.ds.PGSimpleDataSource;
 import tn.supcom.examguard.api.copies.ExamCopyStore.Evidence;
 import tn.supcom.examguard.api.copies.ExamCopyStore.Identification;
 import tn.supcom.examguard.api.copies.ExamCopyStore.Verdict;
+import tn.supcom.examguard.api.copies.ExamPdfInput;
 import tn.supcom.examguard.api.distribution.ExamDistributionService.CopyAvailability;
 import tn.supcom.examguard.api.distribution.ExamDistributionService.CopySummary;
 import tn.supcom.examguard.crypto.Argon2idHasher;
 import tn.supcom.examguard.crypto.ClientPasswordHash;
 import tn.supcom.examguard.domain.Roles;
 import tn.supcom.examguard.domain.TenantId;
+import tn.supcom.examguard.marking.fingerprint.PdfFingerprint;
 import tn.supcom.examguard.marking.watermark.PdfWatermark;
 import tn.supcom.examguard.marking.watermark.WatermarkCode;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -108,12 +111,15 @@ class ExamDistributionPostgresTest {
         assertStatus(409, () -> beforeOpen.publish(tenant, TEACHER, session, List.of(AMAL)));
 
         byte[] original = samplePdf();
-        var first = beforeOpen.upload(tenant, TEACHER, session, original);
+        var first = beforeOpen.upload(tenant, TEACHER, session, readSource(original));
         assertEquals(1, first.number());
-        assertEquals(first.id(), beforeOpen.upload(tenant, TEACHER, session, original).id());
-        var second = beforeOpen.upload(tenant, TEACHER, session, resave(original, "Sujet final"));
+        assertEquals(DistributionProtection.sha256(original), first.sha256());
+        assertEquals(PdfFingerprint.textSha256(original).orElseThrow(), first.textSha256());
+        assertEquals(first.id(), beforeOpen.upload(tenant, TEACHER, session, readSource(original)).id());
+        var second = beforeOpen.upload(tenant, TEACHER, session, readSource(resave(original, "Sujet final")));
         assertEquals(2, second.number());
         assertNotEquals(first.id(), second.id());
+        assertEquals(first.textSha256(), second.textSha256());
 
         assertPublicationRejectsIneligibleRecipients(beforeOpen, tenant, otherTenant, session);
         var published = beforeOpen.publish(tenant, TEACHER, session, List.of(AMAL, SAMI));
@@ -122,7 +128,7 @@ class ExamDistributionPostgresTest {
         var retried = beforeOpen.publish(tenant, TEACHER, session, List.of(SAMI, AMAL));
         assertEquals(Set.copyOf(published), Set.copyOf(retried));
         assertStatus(409, () -> beforeOpen.publish(tenant, TEACHER, session, List.of(AMAL)));
-        assertStatus(409, () -> beforeOpen.upload(tenant, TEACHER, session, original));
+        assertStatus(409, () -> beforeOpen.upload(tenant, TEACHER, session, readSource(original)));
 
         UUID amalCopy = copyFor(published, AMAL);
         UUID samiCopy = copyFor(published, SAMI);
@@ -279,7 +285,7 @@ class ExamDistributionPostgresTest {
         seedAccount(tenant, AMAL, Roles.RESPONSABLE_EXAMEN, true);
         ExamDistributionService service = serviceAt(OPENS);
         UUID session = createSession(service, tenant);
-        service.upload(tenant, TEACHER, session, samplePdf());
+        service.upload(tenant, TEACHER, session, readSource(samplePdf()));
         UUID copy = copyFor(service.publish(tenant, TEACHER, session, List.of(AMAL)), AMAL);
 
         int requests = 6;
@@ -479,6 +485,10 @@ class ExamDistributionPostgresTest {
             throw new AssertionError("keytool a depasse le delai de demarrage");
         }
         assertEquals(0, process.exitValue(), new String(Files.readAllBytes(log), StandardCharsets.UTF_8));
+    }
+
+    private static ExamPdfInput.Source readSource(byte[] pdf) {
+        return ExamPdfInput.readSource(new ByteArrayInputStream(pdf));
     }
 
     private static byte[] samplePdf() throws IOException {
